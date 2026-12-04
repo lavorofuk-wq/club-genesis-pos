@@ -63,6 +63,38 @@ function selectPrice(c,menuId='s90',custom=false){
   c.setPriceState={itemId:'set',menuId,menu:clone(c.S.menus.sets.find(m=>m.id===menuId)||null),custom,price:'7000',reason:'Check-in correction'};
 }
 
+test('cashier can correct guests without a reason or changing the menu, with a reversible audit record',async()=>{
+  const c=setRuntime();c.window._posRole='cashier';selectPrice(c);
+  c.setPriceState={itemId:'set',keepPrice:true,qty:'4',singleIncluded:false,singlePrice:2000};
+  assert.equal(await c.saveSetPrice(),true);
+  assert.equal(session(c).items[0].price,8000);assert.equal(session(c).items[0].qty,4);
+  assert.equal(session(c).guests,4);assert.equal(session(c).totalGuests,4);
+  assert.equal(session(c).items.find(i=>i.isFreeDrink).qty,4);
+  assert.equal(session(c).items.some(i=>i.id==='sc'),false);
+  const audit=session(c).setChanges.at(-1);
+  assert.equal(audit.reason,'');assert.equal(audit.actorRole,'cashier');
+  assert.equal(audit.before.items[0].qty,3);assert.equal(audit.after.items[0].qty,4);
+  assert.match(c.setChangesHtml(session(c)),/セット料金・人数訂正/);
+  assert.match(c.setChangesHtml(session(c)),/3名 → 4名/);
+});
+test('guest corrections reject invalid/no-op input and roll back entire menu, time, fees and guests on save failure',async()=>{
+  for(const qty of ['',0,-1,1.5,100,NaN,Infinity]){
+    const c=setRuntime();selectPrice(c);c.setPriceState.qty=qty;const before=clone(session(c));
+    assert.equal(await c.saveSetPrice(),false);assert.equal(c.writes.length,0);assert.deepEqual(clone(session(c)),before);
+  }
+  const c=setRuntime({fail:true});selectPrice(c);c.setPriceState.qty='4';
+  const before=clone(session(c));assert.equal(await c.saveSetPrice(),false);assert.deepEqual(clone(session(c)),before);
+  c.failSave=false;assert.equal(await c.saveSetPrice(),true);assert.equal(session(c).guests,4);
+  selectPrice(c);c.setPriceState={itemId:'set',keepPrice:true,qty:'4'};
+  assert.equal(await c.saveSetPrice(),false);assert.equal(c.writes.length,1);
+});
+test('single-charge menu changes after preview prevent a stale-price save',async()=>{
+  const c=setRuntime();session(c).items=session(c).items.filter(i=>i.id!=='sc');selectPrice(c);
+  c.setPriceState={itemId:'set',keepPrice:true,qty:'1',singleIncluded:true,singlePrice:2000};
+  const before=clone(session(c));c.waitForSessionSaveQueue=async()=>{c.S.menus.options[0].price=3000;};
+  assert.equal(await c.saveSetPrice(),false);assert.deepEqual(clone(session(c)),before);assert.equal(c.writes.length,0);
+});
+
 test('set quantities remain historical while current and cumulative guests track 3 to 2 to 4',async()=>{
   const c=setRuntime(),base=clone(session(c).items),end=session(c).setEndTime;
   assert.equal(await c.addExt(c.S.menus.extensions[1],false,{roomIncluded:false,guests:2}),true);
@@ -411,4 +443,24 @@ test('Firebase rules accept charge metadata and reject stale single-table writes
   assert.equal(saved.items.some(i=>i.isRoomExtension),false);
   await assert.rejects(em.request('pos-dev/sessions/t1','PUT',{...desired,_nodeWriteNonce:'stale-charge-save'}));
   assert.deepEqual(await em.request('pos-dev/sessions/t1'),saved);
+});
+
+test('Firebase rules persist reason-free guest corrections for cashier and deny stale or list-role saves', {skip:process.env.POS_RULES_EMULATOR!=='1'},async()=>{
+  const em=await emulator('demo-pos-set-guest-correction','guest-cashier'),c=setRuntime({room:'karaoke'});
+  c.window._posRole='cashier';selectPrice(c);c.setPriceState.qty='4';c.setPriceState.singleIncluded=false;
+  const state=fixture();state.sessions.t1={...clone(session(c)),_rev:4};await em.reset(state);
+  await em.request('access/roles/guest-cashier','PUT','cashier',true);
+  const desired=c.setPricePreview(state.sessions.t1);
+  c.recordSetChange(desired,c.setChangeSnapshot(state.sessions.t1),'price','');
+  Object.assign(desired,{_rev:5,_nodeWriteVersion:614906,_nodeWriteNonce:'guest-correction-1'});
+  await em.request('pos-dev/sessions/t1','PUT',desired);
+  const saved=await em.request('pos-dev/sessions/t1');
+  assert.equal(saved.guests,4);assert.equal(saved.totalGuests,4);
+  assert.equal(saved.items.find(i=>i.isFreeDrink).qty,4);
+  assert.equal(saved.items.find(i=>i.isKaraokeCharge).guestQtyBasis,'phase');
+  assert.equal(saved.setChanges[0].reason,'');
+  await assert.rejects(em.request('pos-dev/sessions/t1','PUT',{...desired,_nodeWriteNonce:'stale-correction'}));
+  await em.request('access/roles/guest-cashier','PUT','list',true);
+  await assert.rejects(em.request('pos-dev/sessions/t1','PUT',{...desired,_rev:6,_nodeWriteNonce:'denied-correction'}));
+  assert.deepEqual(await em.request('pos-dev/sessions/t1','GET',undefined,true),saved);
 });

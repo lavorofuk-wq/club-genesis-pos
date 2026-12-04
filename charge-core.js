@@ -172,6 +172,90 @@
     if(matches.length!==1||(!matches[0].isSet&&!isParent(matches[0])))throw new Error('charge-target-missing');
     return matches[0];
   }
+  function priceTarget(s,itemId){
+    const item=priceItem(s,itemId);
+    if(isParent(item))return key(item);
+    if(Number(item.addedGuests)>0){
+      const id=item.guestSetTarget;
+      if(!id||(id==='base'?!!item.groupId||!!item.isExtension:String(item.groupId||'')!==String(id)||!item.isExtension))throw new Error('set-guest-history');
+      target(s,id);return id;
+    }
+    return 'base';
+  }
+  function guestPhases(s){
+    const base=items(s).filter(i=>i.isSet&&!Number(i.addedGuests));
+    if(base.length!==1||base[0].groupId||base[0].isExtension)throw new Error('set-guest-history');
+    const phases=[{id:'base',parent:base[0],joins:[]},...groups(s).map(g=>({id:g.id,parent:g.parent,joins:[]}))];
+    if(new Set(phases.map(p=>p.id)).size!==phases.length)throw new Error('set-guest-history');
+    for(const item of items(s).filter(i=>Number(i.addedGuests)>0)){
+      const phase=phases.find(p=>p.id===priceTarget(s,item.id));
+      if(!phase||guestCount(item.addedGuests)!==guestCount(item.qty))throw new Error('set-guest-history');
+      phase.joins.push(item);
+    }
+    let current=0,total=0;
+    for(const phase of phases){
+      phase.before=current;phase.totalBefore=total;
+      const count=guestCount(phase.parent.qty);
+      const joined=phase.joins.reduce((sum,i)=>sum+guestCount(i.qty),0);
+      total+=Math.max(0,count-current)+joined;
+      current=guestCount(count+joined);
+      phase.guests=current;phase.total=total;
+    }
+    return phases;
+  }
+  function setGuests(s,itemId,value){
+    const item=priceItem(s,itemId),next=guestCount(value),previous=guestCount(item.qty);
+    if(next===previous)return item;
+    const old=guestPhases(s).slice(-1)[0];
+    if(guestCount(s.guests)!==old.guests||(own(s,'totalGuests')&&guestTotal(s)!==old.total))throw new Error('set-guest-history');
+    if(items(s).some(i=>i.isExtension&&!isParent(i)&&!i.groupId&&(isSC(i)||isRoom(i)||i.isFreeDrink)))throw new Error('set-guest-history');
+    const id=priceTarget(s,itemId);
+    item.qty=next;if(Number(item.addedGuests)>0)item.addedGuests=next;
+    const phases=guestPhases(s),phase=phases.find(p=>p.id===id),last=phases.slice(-1)[0];
+    for(const entry of phases.slice(1)){
+      entry.parent.guestsBefore=entry.before;entry.parent.totalGuestsBefore=entry.totalBefore;
+    }
+    // Only this phase's per-person fees change; later set quantities stay fixed.
+    updateGuestFees(s,id,phase.guests);
+    s.guests=last.guests;s.totalGuests=last.total;
+    return item;
+  }
+  function updateGuestFees(s,id,count,linkedOnly=false){
+    for(const fee of targetItems(s,id)){
+      if((fee.isFreeDrink||roomType(fee)==='karaoke')&&(!linkedOnly||fee.guestQtyBasis==='phase')){
+        fee.qty=count;fee.guestQtyBasis='phase';
+      }
+    }
+  }
+  function priceSingleIncluded(s,itemId){
+    const id=priceTarget(s,itemId),group=target(s,id);
+    if(targetItems(s,id).some(isSC))return true;
+    if(!group?.parent.singleChargeIncluded)return false;
+    const {paid}=blockState(s);
+    for(let block=group.first;block<=group.last;block++)if(paid.has(block))return true;
+    return false;
+  }
+  function setPriceSingle(s,itemId,included,makeFee){
+    if(typeof included!=='boolean')throw new Error('charge-target-missing');
+    if(included===priceSingleIncluded(s,itemId))return;
+    if(unresolvedSC(s).length)throw new Error('charge-unresolved');
+    const id=priceTarget(s,itemId),group=target(s,id),fees=targetItems(s,id).filter(isSC);
+    if(included){
+      if(blockState(s).conflicts.length)throw new Error('charge-block-conflict');
+      const offsets=manualSCOffsets(s,id);
+      const added=offsets.map(offset=>({...makeFee(offset),qty:1,chargeRole:'single',...(group?{scBlockOffset:offset}:{})}));
+      attach(s,id,added);
+      if(group){group.parent.singleChargeIncluded=true;group.parent.scWaivedOffsets=[];}
+      else s.singleChargeDefault=true;
+    }else{
+      const removed=new Set(fees);
+      s.items=s.items.filter(i=>!removed.has(i));
+      if(group){
+        group.parent.singleChargeIncluded=false;
+        group.parent.scWaivedOffsets=Array.from({length:group.last-group.first+1},(_,i)=>i);
+      }else s.singleChargeDefault=false;
+    }
+  }
   function setPrice(s,itemId,menu,options={}){
     const item=priceItem(s,itemId);
     if(options.custom&&String(options.price??'').trim()==='')throw new Error('set-price-invalid');
@@ -210,9 +294,17 @@
     // The latest phase can append safely; keep existing GMS item-index keys stable.
     const added=attach(s,targetId,[item],true)[0];
     setNextGuests(s,next);
+    updateGuestFees(s,targetId,next,true);
     return added;
+  }
+  function removeGuestSet(s,itemId){
+    const item=priceItem(s,itemId),id=priceTarget(s,itemId),count=guestCount(item.addedGuests);
+    if(id!==(groups(s).slice(-1)[0]?.id||'base'))throw new Error('set-remove-order');
+    const next=guestCount(s.guests-count),total=guestTotal(s)-count;
+    s.items=s.items.filter(i=>i!==item);s.guests=next;s.totalGuests=total;
+    updateGuestFees(s,id,next,true);
   }
   return {isParent,isSC,isRoom,roomType,groups,target,targetItems,defaultRoomType,availableRoomType,
     eligible,defaultSC,unresolvedSC,blockState,nextSCOffsets,manualSCOffsets,attach,addSC,addRoom,remove,
-    guestCount,guestTotal,setNextGuests,priceItem,setPrice,addGuestSet};
+    guestCount,guestTotal,setNextGuests,priceItem,priceTarget,setGuests,priceSingleIncluded,setPriceSingle,setPrice,addGuestSet,removeGuestSet};
 });

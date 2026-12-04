@@ -134,6 +134,33 @@ test('set corrections and guest joins agree across data, analysis, CSV and GMS',
   }
 });
 
+test('guest corrections and single-charge selection agree across data, analysis, CSV and GMS',()=>{
+  const charges=require('../charge-core.js');
+  for(const hon of [false,true]){
+    const h=record([
+      {id:'set',isSet:true,label:'Set',price:10000,qty:3,minutes:60},
+      {id:'fd',isFreeDrink:true,price:2000,qty:3},
+      {id:'room',isKaraokeCharge:true,roomType:'karaoke',price:1000,qty:3},
+      {id:'nom-a',castId:'a',castName:'A',price:2000,qty:1,...(hon?{isHonShimei:true}:{isBanaiShimei:true})},
+      {id:'nom-b',castId:'b',castName:'B',price:2000,qty:1,...(hon?{isHonShimei:true}:{isBanaiShimei:true})},
+      {...extension(['a','b'],8000),id:'ext',groupId:'phase',extMinutes:60,qty:2},
+      {id:'fd-ext',isFreeDrink:true,groupId:'phase',price:2000,qty:2},
+      {id:'room-ext',isKaraokeCharge:true,roomType:'karaoke',groupId:'phase',price:1000,qty:2},
+      {id:'drink',category:'castDrink',castId:'a',castName:'A',price:2000,qty:1},
+      {id:'bottle',category:'champagneWine',label:'Bottle',price:30000,qty:1}
+    ],{guests:2,totalGuests:3,startTime:100000,setEndTime:7300000});
+    charges.setGuests(h,'set',4);
+    h.subtotal=h.items.reduce((sum,i)=>sum+i.price*i.qty,0);
+    verifyAnalysis([h],hon?{a:0,b:0}:{a:27000,b:27000});
+    charges.setGuests(h,'ext',1);
+    charges.setPriceSingle(h,'ext',true,()=>({id:'sc-new',label:'Single Charge',price:2000}));
+    h.subtotal=h.items.reduce((sum,i)=>sum+i.price*i.qty,0);
+    const ctx=verifyAnalysis([h],hon?{a:0,b:0}:{a:22500,b:22500});
+    assert.equal(h.subtotal,101000);assert.equal(h.guests,1);assert.equal(ctx.gmsGuestCount(h),4);
+    for(const row of ctx.gmsCastSales([h]))assert.equal(row.honShimeiSales,hon?50500:0);
+  }
+});
+
 test('drink amount and order edits agree across data, analysis, CSV and GMS',()=>{
   const change=require('../cast-drink-change.js');
   const initial=record([{id:'set',isSet:true,price:10000,qty:1},

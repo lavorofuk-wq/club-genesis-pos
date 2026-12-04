@@ -2,8 +2,9 @@
 // Usage: node scripts/check-gms-set-change-compat.cjs <GMS repo> [git refs...]
 const assert=require('node:assert/strict'),vm=require('node:vm');
 const {loadGms,fixture}=require('./check-gms-discount-compat.cjs');
+const {loadCostRetention}=require('./check-gms-drink-order-compat.cjs');
 fixture.charges=require('../charge-core.js');
-function buildPair(type,mode,custom){
+function buildPair(type,mode,custom,correction){
   const ctx=createContext(),state=registeredState(type);addOrders(state);
   state.castLifecycleLogs[businessDate].enteredCasts.forEach(r=>{r.enteredAt=clockIn;});
   state.castLifecycleLogs[businessDate].trialCasts.forEach(r=>{r.trialRegisteredAt=clockIn;r.trialEndedAt=clockOut;});
@@ -14,6 +15,12 @@ function buildPair(type,mode,custom){
   extension.guestsBefore=3;extension.totalGuestsBefore=3;
   charges.setNextGuests(receipt,2);
   if(mode==='hon')receipt.items.filter(i=>i.isBanaiShimei).forEach(i=>{delete i.isBanaiShimei;i.isHonShimei=true;});
+  if(correction){
+    charges.attach(receipt,'base',[{id:'base-fd',label:'Free Drink',isFreeDrink:true,price:2000,qty:3},
+      {id:'base-room',label:'Karaoke',roomType:'karaoke',isKaraokeCharge:true,price:1000,qty:3}]);
+    charges.attach(receipt,'phase-one',[{id:'ext-fd',label:'Free Drink',isFreeDrink:true,price:2000,qty:2},
+      {id:'ext-room',label:'Karaoke',roomType:'karaoke',isKaraokeCharge:true,price:1000,qty:2}]);
+  }
   function exportState(){
     receipt.subtotal=receipt.items.reduce((sum,i)=>sum+i.price*i.qty,0);
     receipt.tax=Math.floor(receipt.subtotal*.3);receipt.total=receipt.subtotal+receipt.tax;
@@ -24,6 +31,13 @@ function buildPair(type,mode,custom){
     return payload;
   }
   const before=exportState();
+  if(correction){
+    const baseChange=correction.startsWith('base'),increase=correction.endsWith('up');
+    charges.setGuests(receipt,baseChange?base.id:extension.id,increase?4:1);
+    if(!baseChange&&!increase)charges.setPriceSingle(receipt,extension.id,true,()=>({id:'corrected-sc',label:'シングルチャージ',price:2000}));
+    const after=exportState(),salesDelta=baseChange?(increase?13000:-26000):(increase?30000:-13000);
+    return{before,after,castId,otherId,correction,baseChange,salesDelta,afterGuests:receipt.totalGuests};
+  }
   charges.setPrice(receipt,base.id,{id:'s90',label:'Set 90',price:15000,minutes:90},{custom,price:7000,allowCustom:true});
   charges.addGuestSet(receipt,{id:'s90',label:'Set 90',price:15000,minutes:90},1,'joined');
   charges.setNextGuests(receipt,4);
@@ -33,16 +47,16 @@ function buildPair(type,mode,custom){
   return{before,after,castId,otherId,baseDelta:custom?-9000:15000};
 }
 vm.runInContext(buildPair.toString(),fixture);
-async function check(gms,type,mode,custom){
-  const pair=JSON.parse(JSON.stringify(vm.runInContext(`buildPair(${JSON.stringify(type)},${JSON.stringify(mode)},${custom})`,fixture)));
+async function check(gms,retainCosts,type,mode,custom,correction){
+  const pair=JSON.parse(JSON.stringify(vm.runInContext(`buildPair(${JSON.stringify(type)},${JSON.stringify(mode)},${custom},${JSON.stringify(correction)})`,fixture)));
   const before=await gms.parsePosClosingV3(pair.before),after=await gms.parsePosClosingV3(pair.after);
-  assert.equal(after.customers.totalCustomers,7);assert.equal(before.customers.totalCustomers,5);
-  assert.equal(after.transactions[0].guests,5);assert.equal(before.transactions[0].guests,3);
+  assert.equal(after.customers.totalCustomers,(pair.afterGuests??5)+2);assert.equal(before.customers.totalCustomers,5);
+  assert.equal(after.transactions[0].guests,pair.afterGuests??5);assert.equal(before.transactions[0].guests,3);
   assert.deepEqual(after.castWork,before.castWork);
   for(const row of after.castSales){
     const old=before.castSales.find(r=>r.castId===row.castId);
-    const honDelta=mode==='hon'?(pair.baseDelta+47000)/2:0;
-    const banaiDelta=mode==='banai'?(row.castId===pair.castId?39500:7500):0;
+    const honDelta=mode==='hon'?(pair.correction?pair.salesDelta/2:(pair.baseDelta+47000)/2):0;
+    const banaiDelta=mode==='banai'?(pair.correction?(pair.baseChange?0:pair.salesDelta/2):(row.castId===pair.castId?39500:7500)):0;
     assert.equal(row.honShimeiSales-old.honShimeiSales,honDelta);
     assert.equal(row.jonaiExtensionSales-old.jonaiExtensionSales,banaiDelta);
     for(const key of ['drinkSales','jonaiExtensionBackSales','honShimeiCount','banaiShimeiCount','dohanCount'])assert.equal(row[key],old[key],key);
@@ -53,18 +67,27 @@ async function check(gms,type,mode,custom){
   assert.equal(next.length,previous.length);
   for(const row of next){
     const old=previous.find(r=>r.posCastId===row.posCastId);
-    for(const key of ['bottles','liquorCost','drinkAllocations','drinkSales','dohanCount','dohanBack','honShimeiCount','banaiShimeiCount'])assert.deepEqual(row[key],old[key],key);
+    const withoutKeys=rows=>(rows||[]).map(({sourceKey,...value})=>value);
+    for(const key of ['bottles','drinkAllocations'])assert.deepEqual(withoutKeys(row[key]),withoutKeys(old[key]),key);
+    for(const key of ['liquorCost','drinkSales','dohanCount','dohanBack','honShimeiCount','banaiShimeiCount'])assert.deepEqual(row[key],old[key],key);
     const sale=after.castSales.find(r=>r.castId===row.posCastId);
     assert.equal(row.honShimeiSales,sale.honShimeiSales);assert.equal(row.jonaiExtensionSales,sale.jonaiExtensionSales);
   }
+  const oldIndex=before.transactions[0].items.findIndex(i=>i.itemId==='champagne'),newIndex=after.transactions[0].items.findIndex(i=>i.itemId==='champagne');
+  const oldKey=gms.posItemOccurrenceKey(before.transactions[0],oldIndex),newKey=gms.posItemOccurrenceKey(after.transactions[0],newIndex);
+  const retained=retainCosts(before,after,{[oldKey]:4000});
+  assert.equal(retained[newKey],oldKey===newKey?4000:undefined,'SC insertion never transfers a manual bottle cost to a guessed occurrence');
 }
 async function main(){
   for(const ref of process.argv.slice(3).length?process.argv.slice(3):['origin/main','origin/dev']){
-    const{gms,commit}=loadGms(ref);let cases=0;
+    const{gms,commit}=loadGms(ref),retainCosts=loadCostRetention(commit,gms);let cases=0;
     for(const type of ['regular','trial','dispatch'])for(const mode of ['hon','banai'])for(const custom of [false,true]){
-      try{await check(gms,type,mode,custom);cases++;}catch(error){throw new Error(`${ref} ${type} ${mode} custom=${custom}`,{cause:error});}
+      try{await check(gms,retainCosts,type,mode,custom);cases++;}catch(error){throw new Error(`${ref} ${type} ${mode} custom=${custom}`,{cause:error});}
     }
-    console.log(`${ref} ${commit.slice(0,12)}: ${cases} cases passed (guest totals, set corrections, joins, phases, import, payroll sales and unchanged backs).`);
+    for(const type of ['regular','trial','dispatch'])for(const mode of ['hon','banai'])for(const correction of ['base-up','base-down','extension-up','extension-down']){
+      try{await check(gms,retainCosts,type,mode,false,correction);cases++;}catch(error){throw new Error(`${ref} ${type} ${mode} ${correction}`,{cause:error});}
+    }
+    console.log(`${ref} ${commit.slice(0,12)}: ${cases} cases passed (guest corrections, totals, fees, SC, phases, import, payroll sales and unchanged backs).`);
   }
 }
 main().catch(error=>{console.error(error);process.exitCode=1;});

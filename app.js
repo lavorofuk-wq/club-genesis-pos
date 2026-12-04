@@ -4,7 +4,7 @@ const DM={castCustomItems:[],normalSets:[],sets:[{id:"s1",label:"セット料金
 const DT=[{id:"t1",label:"テーブル 1",vip:false},{id:"t2",label:"テーブル 2",vip:false},{id:"t3",label:"テーブル 3",vip:false},{id:"t4",label:"テーブル 4",vip:false},{id:"t5",label:"テーブル 5",vip:false},{id:"t6",label:"テーブル 6",vip:false},{id:"t7",label:"テーブル 7",vip:false},{id:"t8",label:"テーブル 8",vip:false},{id:"va",label:"VIP-A",vip:true},{id:"vb",label:"VIP-B",vip:true}];
 
 // ===== STATE =====
-const APP_VERSION="6.166.2";
+const APP_VERSION="6.167";
 const GMS_JSON=window.GmsJsonCore;
 const POS_SYNC=window.PosSyncCore;
 const CAST_ORDER_ATTENDANCE=window.PosCastOrderAttendance;
@@ -1701,6 +1701,8 @@ function roomChargeItemForMinutes(type,minutes,guests,options={}){
 function chargeErrorMessage(error){
   return error.userMessage||({
     "set-guests-invalid":"人数は1〜99名の整数で入力してください。",
+    "set-guest-history":"セットごとの人数と現在人数の整合を確認できません。人数の訂正は保存していません。明細を確認してください。",
+    "set-unchanged":"変更内容がありません。",
     "set-price-invalid":"単価は0〜10,000,000円の整数で入力してください。",
     "set-price-access":"指定単価の入力はOPのみ利用できます。",
     "set-time-missing":"セット終了時刻を確認できません。初回セットと入店時刻を確認してください。",
@@ -2017,7 +2019,10 @@ function recordSetChange(s,before,kind,reason){
 function setChangesHtml(s){
   const rows=Array.isArray(s?.setChanges)?s.setChanges:[];
   if(!rows.length)return "";
-  return '<details class="set-change-history"><summary>セット変更履歴（'+rows.length+'件）</summary>'+rows.map(row=>'<div class="set-change-entry"><strong>'+chargeHtml(row.reason)+'</strong><div>'+chargeHtml(new Date(row.changedAt).toLocaleString("ja-JP"))+' / '+chargeHtml(row.actorRole)+' / '+chargeHtml(row.actorUid)+'</div><div>'+chargeHtml(row.before?.guests)+'名 → '+chargeHtml(row.after?.guests)+'名 / 合計 ¥'+fmt(row.before?.total||0)+' → ¥'+fmt(row.after?.total||0)+'</div></div>').join("")+'</details>';
+  return '<details class="set-change-history"><summary>セット変更履歴（'+rows.length+'件）</summary>'+rows.map(row=>{
+    const changed=(row.after?.items||[]).flatMap(item=>{const before=(row.before?.items||[]).find(i=>i.id===item.id);return before&&before.qty!==item.qty?['<div>'+chargeHtml(item.label)+'：'+chargeHtml(before.qty)+'名 → '+chargeHtml(item.qty)+'名</div>']:[];}).join('');
+    return '<div class="set-change-entry"><strong>'+chargeHtml(row.reason||(row.kind==='price'?'セット料金・人数訂正':'セット変更'))+'</strong><div>'+chargeHtml(new Date(row.changedAt).toLocaleString("ja-JP"))+' / '+chargeHtml(row.actorRole)+' / '+chargeHtml(row.actorUid)+'</div>'+changed+'<div>'+chargeHtml(row.before?.guests)+'名 → '+chargeHtml(row.after?.guests)+'名 / 合計 ¥'+fmt(row.before?.total||0)+' → ¥'+fmt(row.after?.total||0)+'</div></div>';
+  }).join("")+'</details>';
 }
 function setPriceMenus(item){
   const menus=POS_CHARGES.isParent(item)?S.menus.extensions:[...(S.menus.normalSets||[]),...(S.menus.sets||[])];
@@ -2029,46 +2034,58 @@ function openSetPrice(itemId){
   try{
     const item=POS_CHARGES.priceItem(s,itemId);
     chargeSessionIdentity=cloneData(s);
-    setPriceState={itemId:String(item.id),menuId:"",custom:false,price:String(item.price),reason:""};
+    setPriceState={itemId:String(item.id),menuId:"",keepPrice:true,custom:false,price:String(item.price),qty:String(item.qty||1),singleIncluded:POS_CHARGES.priceSingleIncluded(s,item.id),singlePrice:singleChargePrice()};
     om("setPrice");
   }catch(error){alert(chargeErrorMessage(error));}
 }
+function applySetPriceCorrection(s,state){
+  requireSetChangeReady(s);
+  const item=POS_CHARGES.priceItem(s,state.itemId),signature=chargeInputSignature(s);
+  if(!state.keepPrice){
+    const menus=setPriceMenus(item).filter(m=>String(m.id)===state.menuId);
+    if(!state.custom&&(menus.length!==1||JSON.stringify(menus[0])!==JSON.stringify(state.menu)))throw new Error("charge-target-missing");
+    POS_CHARGES.setPrice(s,state.itemId,menus[0],{custom:state.custom,price:state.price,allowCustom:posIsOp()});
+  }
+  POS_CHARGES.setGuests(s,state.itemId,Object.prototype.hasOwnProperty.call(state,"qty")?state.qty:item.qty);
+  if(state.singleIncluded&&!POS_CHARGES.priceSingleIncluded(s,state.itemId)&&state.singlePrice!==singleChargePrice())throw new Error("charge-target-missing");
+  if(typeof state.singleIncluded==='boolean')POS_CHARGES.setPriceSingle(s,state.itemId,state.singleIncluded,offset=>({
+    id:"sc_correct_"+Date.now()+"_"+offset+"_"+Math.random().toString(36).slice(2,8),
+    label:"シングルチャージ"+(POS_CHARGES.priceTarget(s,state.itemId)==='base'?'':'（延長）'),price:singleChargePrice()
+  }));
+  if(signature===chargeInputSignature(s))throw new Error("set-unchanged");
+  return s;
+}
 function setPricePreview(s){
-  const state=setPriceState;if(!state)throw new Error("charge-target-missing");
-  const item=POS_CHARGES.priceItem(s,state.itemId),menu=setPriceMenus(item).find(m=>String(m.id)===state.menuId);
-  if(!state.custom&&JSON.stringify(menu)!==JSON.stringify(state.menu))throw new Error("charge-target-missing");
-  const desired=cloneData(s);
-  POS_CHARGES.setPrice(desired,state.itemId,menu,{custom:state.custom,price:state.price,allowCustom:posIsOp()});
-  return desired;
+  if(!setPriceState)throw new Error("charge-target-missing");
+  return applySetPriceCorrection(cloneData(s),setPriceState);
 }
 function updateSetPricePreview(){
   const target=document.getElementById("set-price-preview"),button=document.getElementById("set-price-save");
   if(!target||!button||!S.sessions[at])return;
   try{
     const desired=setPricePreview(S.sessions[at]),item=POS_CHARGES.priceItem(desired,setPriceState.itemId);
-    target.textContent="セット料金 ¥"+fmt(item.price*(item.qty||1))+" / 合計 ¥"+fmt(ct(desired).total)+" / 終了 "+new Date(desired.setEndTime).toLocaleTimeString("ja-JP",{hour:"2-digit",minute:"2-digit"});
-    button.disabled=!setPriceState.reason.trim()||chargeSaveBusy;
-  }catch(_){target.textContent="";button.disabled=true;}
+    target.textContent="セット料金 ¥"+fmt(item.price*(item.qty||1))+"（"+item.qty+"名） / 合計 ¥"+fmt(ct(desired).total)+" / 終了 "+new Date(desired.setEndTime).toLocaleTimeString("ja-JP",{hour:"2-digit",minute:"2-digit"})+" / 現在 "+desired.guests+"名 / 来店人数 "+POS_CHARGES.guestTotal(desired)+"名";
+    button.disabled=chargeSaveBusy;
+  }catch(error){target.textContent=error.message==="set-unchanged"?"":chargeErrorMessage(error);button.disabled=true;}
 }
 function setPriceField(field,value){
   if(!setPriceState||chargeSaveBusy)return;
   if(field==="menuId"){
+    setPriceState.keepPrice=value==="";
     setPriceState.custom=value==="custom"&&posIsOp();setPriceState.menuId=setPriceState.custom?"":value;
     const item=POS_CHARGES.priceItem(S.sessions[at],setPriceState.itemId);
     setPriceState.menu=cloneData(setPriceMenus(item).find(m=>String(m.id)===value)||null);rModal();
-  }else if(field==="price"||field==="reason")setPriceState[field]=value;
+  }else if(field==="price"||field==="qty")setPriceState[field]=value;
+  else if(field==="singleIncluded")setPriceState.singleIncluded=!!value;
   updateSetPricePreview();
 }
 async function saveSetPrice(){
-  if(!posRequireView("floor")||!setPriceState||!setPriceState.reason.trim()||setPriceState.reason.length>160||md!=="setPrice")return false;
+  if(!posRequireView("floor")||!setPriceState||md!=="setPrice")return false;
   const state=cloneData(setPriceState);
   return saveChargeChange(s=>{
-    requireSetChangeReady(s);
-    const item=POS_CHARGES.priceItem(s,state.itemId),menus=setPriceMenus(item).filter(m=>String(m.id)===state.menuId);
-    if(!state.custom&&(menus.length!==1||JSON.stringify(menus[0])!==JSON.stringify(state.menu)))throw new Error("charge-target-missing");
     const before=setChangeSnapshot(s);
-    POS_CHARGES.setPrice(s,state.itemId,menus[0],{custom:state.custom,price:state.price,allowCustom:posIsOp()});
-    recordSetChange(s,before,"price",state.reason);
+    applySetPriceCorrection(s,state);
+    recordSetChange(s,before,"price","");
   });
 }
 function setPriceModalHtml(s){
@@ -2078,9 +2095,10 @@ function setPriceModalHtml(s){
   const menus=setPriceMenus(item).map(m=>'<option value="'+chargeHtml(m.id)+'" '+(!st.custom&&String(m.id)===st.menuId?'selected':'')+'>'+chargeHtml(m.label)+' / '+m.minutes+'分 / ¥'+fmt(m.price)+'</option>').join("");
   return '<div class="mo" onclick="closeM()"><div class="mb set-price-modal" onclick="event.stopPropagation()"><h3>セット料金訂正</h3>'
     +'<div class="charge-breakdown">'+chargeHtml(item.label)+' × '+(item.qty||1)+' / ¥'+fmt(item.price*(item.qty||1))+'</div>'
-    +'<label class="charge-field">変更先<select class="ip" id="set-price-menu" onchange="setPriceField(\'menuId\',this.value)"'+disabled+'><option value="">選択してください</option>'+menus+(posIsOp()?'<option value="custom" '+(st.custom?'selected':'')+'>指定単価（OP）</option>':'')+'</select></label>'
+    +'<label class="charge-field">変更先<select class="ip" id="set-price-menu" onchange="setPriceField(\'menuId\',this.value)"'+disabled+'><option value="" '+(st.keepPrice?'selected':'')+'>現在の料金を維持</option>'+menus+(posIsOp()?'<option value="custom" '+(st.custom?'selected':'')+'>指定単価（OP）</option>':'')+'</select></label>'
     +(st.custom&&posIsOp()?'<label class="charge-field">指定単価<input id="set-price-value" class="ip" type="number" inputmode="numeric" min="0" max="10000000" step="1" value="'+chargeHtml(st.price)+'" oninput="setPriceField(\'price\',this.value)"'+disabled+'></label>':'')
-    +'<label class="charge-field">訂正理由<input id="set-price-reason" class="ip" maxlength="160" value="'+chargeHtml(st.reason)+'" oninput="setPriceField(\'reason\',this.value)"'+disabled+'></label>'
+    +'<label class="charge-field">人数<input id="set-price-guests" class="ip" type="number" inputmode="numeric" min="1" max="99" step="1" value="'+chargeHtml(st.qty)+'" oninput="setPriceField(\'qty\',this.value)"'+disabled+'></label>'
+    +'<label class="charge-toggle"><span>シングルチャージ</span><span><input id="set-price-single" type="checkbox" '+(st.singleIncluded?'checked ':'')+disabled+' onchange="setPriceField(\'singleIncluded\',this.checked);this.nextElementSibling.textContent=this.checked?\'あり\':\'なし\'" aria-label="シングルチャージ"><span>'+(st.singleIncluded?'あり':'なし')+'</span></span></label>'
     +'<div id="set-price-preview" class="set-change-preview" aria-live="polite"></div><button id="set-price-save" class="btn gbg charge-secondary" onclick="saveSetPrice()" disabled>訂正を確定</button><button class="btn charge-secondary" onclick="closeM()"'+disabled+'>キャンセル</button></div></div>';
 }
 function extensionAdditions(s,ext,options={}){
@@ -2335,10 +2353,8 @@ async function remItem(id){
   if(t.isSet&&t.guestSetTarget){
     return saveChargeChange(s=>{
       requireSetChangeReady(s);
-      const item=POS_CHARGES.priceItem(s,id),n=POS_CHARGES.guestCount(item.addedGuests);
-      if(item.guestSetTarget!==(POS_CHARGES.groups(s).slice(-1)[0]?.id||"base"))throw new Error("set-remove-order");
-      const before=setChangeSnapshot(s),count=POS_CHARGES.guestCount(s.guests-n),total=POS_CHARGES.guestTotal(s)-n;
-      s.items=s.items.filter(i=>i.id!==id);s.guests=count;s.totalGuests=total;
+      const before=setChangeSnapshot(s);
+      POS_CHARGES.removeGuestSet(s,id);
       recordSetChange(s,before,"removeJoin","人数追加の取消");
     },{close:false});
   }
