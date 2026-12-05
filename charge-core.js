@@ -161,6 +161,14 @@
     if(!Number.isSafeInteger(saved)||saved<1||saved<Number(s?.guests||0))throw new Error('set-guests-invalid');
     return saved;
   }
+  // Keep the table-facing baseline separate from the latest operational phase count.
+  function tableGuestCount(s){
+    const current=Number(s?.guests);
+    if(!Number.isSafeInteger(current)||current<1||current>99)return 1;
+    const base=items(s).filter(i=>i.isSet&&!Number(i.addedGuests)&&!isParent(i)&&!i.groupId);
+    const initial=base.length===1?Number(base[0].qty):current;
+    return Number.isSafeInteger(initial)&&initial>=1&&initial<=99?Math.max(current,initial):current;
+  }
   function setNextGuests(s,value){
     const previous=guestCount(s.guests),next=guestCount(value);
     s.totalGuests=guestTotal(s)+Math.max(0,next-previous);
@@ -306,5 +314,5 @@
   }
   return {isParent,isSC,isRoom,roomType,groups,target,targetItems,defaultRoomType,availableRoomType,
     eligible,defaultSC,unresolvedSC,blockState,nextSCOffsets,manualSCOffsets,attach,addSC,addRoom,remove,
-    guestCount,guestTotal,setNextGuests,priceItem,priceTarget,setGuests,priceSingleIncluded,setPriceSingle,setPrice,addGuestSet,removeGuestSet};
+    guestCount,guestTotal,tableGuestCount,setNextGuests,priceItem,priceTarget,setGuests,priceSingleIncluded,setPriceSingle,setPrice,addGuestSet,removeGuestSet};
 });

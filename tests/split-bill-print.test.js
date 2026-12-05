@@ -119,6 +119,16 @@ test('browser and Epson receipts contain identical groups and escape table label
   assert.equal(JSON.stringify(data),before);
   assert.equal((ctx.buildEposXML(data,false).match(/<cut /g)||[]).length,1);
 });
+test('checkout receipts use preserved table headcount while operation count remains the latest set count',()=>{
+  const {ctx}=setup();
+  const data={tableLabel:'T1',guests:2,receiptGuests:3,items:[],grossSubtotal:10000,subtotal:10000,discount:0,tax:3000,total:13000,rate:.3,discountMode:'',payMethod:'cash',splits:[],startTime:1,endTime:2};
+  const html=ctx.buildReceiptHTML(data,false),xml=ctx.buildEposXML(data,false);
+  assert.match(html,/T1<\/strong>\s*&nbsp; 3名様/);
+  assert.match(xml,/テーブル: T1　3名様/);
+  assert.doesNotMatch(html,/T1<\/strong>\s*&nbsp; 2名様/);
+  assert.doesNotMatch(xml,/テーブル: T1　2名様/);
+  assert.equal(data.guests,2,'operation count is retained in the receipt record');
+});
 test('Epson heading is smaller and separated from unchanged double-size amounts',()=>{
   const {ctx}=setup();
   const xml=ctx.buildEposXML({isSplitBill:true,total:75700,splitPeople:4,tableLabel:'T1'},false);

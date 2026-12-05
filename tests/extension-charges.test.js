@@ -94,6 +94,18 @@ test('single-charge menu changes after preview prevent a stale-price save',async
   const before=clone(session(c));c.waitForSessionSaveQueue=async()=>{c.S.menus.options[0].price=3000;};
   assert.equal(await c.saveSetPrice(),false);assert.deepEqual(clone(session(c)),before);assert.equal(c.writes.length,0);
 });
+test('a corrected set with multiple guests cannot retain single charge until the cashier clears it',async()=>{
+  const c=setRuntime();c.window._posRole='cashier';selectPrice(c);
+  c.chargeSessionIdentity=clone(session(c));
+  c.setPriceState={itemId:'set',keepPrice:true,qty:'2',singleIncluded:true,singlePrice:2000};
+  const before=clone(session(c));
+  assert.equal(await c.saveSetPrice(),false);
+  assert.equal(c.writes.length,0);assert.deepEqual(clone(session(c)),before);
+  c.setPriceState.singleIncluded=false;
+  assert.equal(await c.saveSetPrice(),true);
+  assert.equal(session(c).items.some(c.POS_CHARGES.isSC),false);
+  assert.equal(session(c).items[0].qty,2);
+});
 
 test('set quantities remain historical while current and cumulative guests track 3 to 2 to 4',async()=>{
   const c=setRuntime(),base=clone(session(c).items),end=session(c).setEndTime;

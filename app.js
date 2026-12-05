@@ -4,7 +4,7 @@ const DM={castCustomItems:[],normalSets:[],sets:[{id:"s1",label:"セット料金
 const DT=[{id:"t1",label:"テーブル 1",vip:false},{id:"t2",label:"テーブル 2",vip:false},{id:"t3",label:"テーブル 3",vip:false},{id:"t4",label:"テーブル 4",vip:false},{id:"t5",label:"テーブル 5",vip:false},{id:"t6",label:"テーブル 6",vip:false},{id:"t7",label:"テーブル 7",vip:false},{id:"t8",label:"テーブル 8",vip:false},{id:"va",label:"VIP-A",vip:true},{id:"vb",label:"VIP-B",vip:true}];
 
 // ===== STATE =====
-const APP_VERSION="6.167";
+const APP_VERSION="6.168";
 const GMS_JSON=window.GmsJsonCore;
 const POS_SYNC=window.PosSyncCore;
 const CAST_ORDER_ATTENDANCE=window.PosCastOrderAttendance;
@@ -1702,6 +1702,7 @@ function chargeErrorMessage(error){
   return error.userMessage||({
     "set-guests-invalid":"人数は1〜99名の整数で入力してください。",
     "set-guest-history":"セットごとの人数と現在人数の整合を確認できません。人数の訂正は保存していません。明細を確認してください。",
+    "single-guest-required":"シングルチャージありは、訂正対象セットが1名の場合のみ選択できます。人数を1名にするか、シングルチャージを「なし」にしてください。",
     "set-unchanged":"変更内容がありません。",
     "set-price-invalid":"単価は0〜10,000,000円の整数で入力してください。",
     "set-price-access":"指定単価の入力はOPのみ利用できます。",
@@ -2047,6 +2048,7 @@ function applySetPriceCorrection(s,state){
     POS_CHARGES.setPrice(s,state.itemId,menus[0],{custom:state.custom,price:state.price,allowCustom:posIsOp()});
   }
   POS_CHARGES.setGuests(s,state.itemId,Object.prototype.hasOwnProperty.call(state,"qty")?state.qty:item.qty);
+  if(state.singleIncluded&&Number(POS_CHARGES.priceItem(s,state.itemId).qty)!==1)throw new Error("single-guest-required");
   if(state.singleIncluded&&!POS_CHARGES.priceSingleIncluded(s,state.itemId)&&state.singlePrice!==singleChargePrice())throw new Error("charge-target-missing");
   if(typeof state.singleIncluded==='boolean')POS_CHARGES.setPriceSingle(s,state.itemId,state.singleIncluded,offset=>({
     id:"sc_correct_"+Date.now()+"_"+offset+"_"+Math.random().toString(36).slice(2,8),
@@ -2076,7 +2078,12 @@ function setPriceField(field,value){
     const item=POS_CHARGES.priceItem(S.sessions[at],setPriceState.itemId);
     setPriceState.menu=cloneData(setPriceMenus(item).find(m=>String(m.id)===value)||null);rModal();
   }else if(field==="price"||field==="qty")setPriceState[field]=value;
-  else if(field==="singleIncluded")setPriceState.singleIncluded=!!value;
+  else if(field==="singleIncluded"){
+    if(value&&Number(setPriceState.qty)!==1)return;
+    setPriceState.singleIncluded=!!value;
+  }
+  const single=document.getElementById("set-price-single");
+  if(single)single.disabled=chargeSaveBusy||(!setPriceState.singleIncluded&&Number(setPriceState.qty)!==1);
   updateSetPricePreview();
 }
 async function saveSetPrice(){
@@ -2091,14 +2098,15 @@ async function saveSetPrice(){
 function setPriceModalHtml(s){
   if(!setPriceState)return "";
   const item=(s.items||[]).find(i=>String(i.id)===setPriceState.itemId);if(!item)return "";
-  const st=setPriceState,disabled=chargeSaveBusy?" disabled":"";
+  const st=setPriceState,disabled=chargeSaveBusy?" disabled":"",singleDisabled=chargeSaveBusy||(!st.singleIncluded&&Number(st.qty)!==1)?" disabled":"";
   const menus=setPriceMenus(item).map(m=>'<option value="'+chargeHtml(m.id)+'" '+(!st.custom&&String(m.id)===st.menuId?'selected':'')+'>'+chargeHtml(m.label)+' / '+m.minutes+'分 / ¥'+fmt(m.price)+'</option>').join("");
   return '<div class="mo" onclick="closeM()"><div class="mb set-price-modal" onclick="event.stopPropagation()"><h3>セット料金訂正</h3>'
     +'<div class="charge-breakdown">'+chargeHtml(item.label)+' × '+(item.qty||1)+' / ¥'+fmt(item.price*(item.qty||1))+'</div>'
     +'<label class="charge-field">変更先<select class="ip" id="set-price-menu" onchange="setPriceField(\'menuId\',this.value)"'+disabled+'><option value="" '+(st.keepPrice?'selected':'')+'>現在の料金を維持</option>'+menus+(posIsOp()?'<option value="custom" '+(st.custom?'selected':'')+'>指定単価（OP）</option>':'')+'</select></label>'
     +(st.custom&&posIsOp()?'<label class="charge-field">指定単価<input id="set-price-value" class="ip" type="number" inputmode="numeric" min="0" max="10000000" step="1" value="'+chargeHtml(st.price)+'" oninput="setPriceField(\'price\',this.value)"'+disabled+'></label>':'')
     +'<label class="charge-field">人数<input id="set-price-guests" class="ip" type="number" inputmode="numeric" min="1" max="99" step="1" value="'+chargeHtml(st.qty)+'" oninput="setPriceField(\'qty\',this.value)"'+disabled+'></label>'
-    +'<label class="charge-toggle"><span>シングルチャージ</span><span><input id="set-price-single" type="checkbox" '+(st.singleIncluded?'checked ':'')+disabled+' onchange="setPriceField(\'singleIncluded\',this.checked);this.nextElementSibling.textContent=this.checked?\'あり\':\'なし\'" aria-label="シングルチャージ"><span>'+(st.singleIncluded?'あり':'なし')+'</span></span></label>'
+    +'<label class="charge-toggle"><span>シングルチャージ</span><span><input id="set-price-single" type="checkbox" '+(st.singleIncluded?'checked ':'')+singleDisabled+' onchange="setPriceField(\'singleIncluded\',this.checked);this.nextElementSibling.textContent=this.checked?\'あり\':\'なし\'" aria-label="シングルチャージ"><span>'+(st.singleIncluded?'あり':'なし')+'</span></span></label>'
+    +'<div style="font-size:11px;color:#888;margin:-4px 0 8px;">1名の場合のみ「あり」を選択できます</div>'
     +'<div id="set-price-preview" class="set-change-preview" aria-live="polite"></div><button id="set-price-save" class="btn gbg charge-secondary" onclick="saveSetPrice()" disabled>訂正を確定</button><button class="btn charge-secondary" onclick="closeM()"'+disabled+'>キャンセル</button></div></div>';
 }
 function extensionAdditions(s,ext,options={}){
@@ -2759,6 +2767,7 @@ startTime:s.startTime,
 setEndTime:historySetEndTime(s),
 endTime:now_co,
 guests:s.guests,
+receiptGuests:POS_CHARGES.tableGuestCount(s),
 ...(s.totalGuests!=null?{totalGuests:s.totalGuests}:{}),
 setChanges:cloneData(s.setChanges||[]),
 items:s.items,
@@ -3154,7 +3163,7 @@ return '<div style="height:'+colH+';overflow-y:auto;margin-bottom:6px;">'+inner+
 +'<div style="display:flex;align-items:center;gap:6px;margin-bottom:6px;flex-wrap:wrap;">'
 +'<h3 style="font-family:\'Cormorant Garamond\',serif;font-size:'+fTbl+';color:#d4a017;margin:0;">'+tl+'</h3>'
 +(isV(at)?'<span class="tag tv2">VIP</span>':"")
-+'<span style="font-size:'+fInfo+';color:#e8dcc8;font-weight:600;">'+s.guests+'名</span>'
++'<span style="font-size:'+fInfo+';color:#e8dcc8;font-weight:600;">'+POS_CHARGES.tableGuestCount(s)+'名</span>'
 +(hasDh?'<span style="background:rgba(255,160,0,.18);border:1px solid #ffa000;color:#ffa000;border-radius:4px;padding:1px 6px;font-size:'+fColH+';font-weight:700;">同伴</span>':"")
 +'<button class="btn" onclick="om(\'add-set\')" style="'+btnSm+'background:rgba(212,160,23,.12);border:1px solid rgba(212,160,23,.3);color:#d4a017;">人数追加</button>'
 +'<button class="btn" onclick="tryExt()" style="'+btnSm+'background:rgba(56,189,248,.08);border:1px solid rgba(56,189,248,.25);color:#38bdf8;">次セット人数</button>'
@@ -3325,7 +3334,7 @@ function rPastAssignHistory(day){
     const histRec=findPastAssignHistRec(day,group.tableId,group.sessionId,assigns);
     const sessionTs=histRec?.startTime||assigns[0]?.sessionId||assigns[0]?.startTime;
     const inTime=sessionTs?new Date(sessionTs).toLocaleTimeString("ja-JP",{hour:"2-digit",minute:"2-digit"}):"--:--";
-    const guests=histRec?.guests||"?";
+    const guests=histRec?.receiptGuests??histRec?.guests??"?";
     const honNames=histRec?(histRec.items||[]).filter(i=>i.isHonShimei).map(itemCastName).filter(Boolean):[];
     const banaiNames=histRec?(histRec.items||[]).filter(i=>i.isBanaiShimei).map(itemCastName).filter(Boolean):[];
     html+='<div class="glass" style="border-radius:8px;margin-bottom:10px;overflow:hidden;border:1px solid rgba(255,255,255,.08);">';
@@ -4471,7 +4480,7 @@ html+='<div class="tc floor-table-card '+(s?"ta":"te")+' '+(pending?"table-prepa
   +'<div class="floor-table-heading" style="display:flex;align-items:center;gap:6px;margin-bottom:6px;flex-wrap:wrap;">'
   +'<span style="font-size:'+lblFs+';font-weight:600;">'+t.label+'</span>'
   +(isV(t.id)?'<span class="tag tv2" style="flex-shrink:0;">VIP</span>':"")
-  +(s?'<span style="font-size:'+lblFs+';font-weight:600;color:#e8dcc8;flex-shrink:0;">'+s.guests+'名</span>':"")
+  +(s?'<span style="font-size:'+lblFs+';font-weight:600;color:#e8dcc8;flex-shrink:0;">'+POS_CHARGES.tableGuestCount(s)+'名</span>':"")
   +(s&&s.note?'<span style="font-size:10px;color:#ffa500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:80px;">'+s.note+'</span>':"")
   +'</div>'+inn+'</div>';
 }catch(e){
@@ -4502,7 +4511,7 @@ function rList(){
     if(!assignmentsByTable[key])assignmentsByTable[key]=[];
     assignmentsByTable[key].push(a);
   });
-  const totalGuests=S.tables.reduce((s,t)=>s+(S.sessions[t.id]?.guests||0),0);
+  const totalGuests=S.tables.reduce((sum,t)=>sum+(S.sessions[t.id]?POS_CHARGES.tableGuestCount(S.sessions[t.id]):0),0);
   const totalOnduty=getOnduty().length;
   const storeDiff=totalGuests-totalOnduty;
   const storeBalCol=storeDiff>0?"#ff4444":"#4ade80";
@@ -4600,13 +4609,14 @@ html+='<div class="list-table-heading" style="display:flex;align-items:center;ga
 html+='<span style="font-size:13px;font-weight:700;color:'+(isActive||pending?"#e8dcc8":"#444")+';">'+t.label+'</span>';
 if(isActive&&s){
   const honCount=hn.length;
-  const freeCount=Math.max(0,s.guests-honCount-bn.length);
+  const shownGuests=POS_CHARGES.tableGuestCount(s);
+  const freeCount=Math.max(0,shownGuests-honCount-bn.length);
   if(!honCount&&!bn.length){
     // 全員フリー：人数 + Fバッジ
-    html+='<span style="font-size:11px;color:#aaa;">'+s.guests+'名</span>';
-    html+='<span style="font-size:9px;color:#38bdf8;padding:1px 4px;border:1px solid #38bdf866;border-radius:2px;">F'+s.guests+'</span>';
+    html+='<span style="font-size:11px;color:#aaa;">'+shownGuests+'名</span>';
+    html+='<span style="font-size:9px;color:#38bdf8;padding:1px 4px;border:1px solid #38bdf866;border-radius:2px;">F'+shownGuests+'</span>';
   } else {
-    html+='<span style="font-size:11px;color:#aaa;">'+s.guests+'名</span>';
+    html+='<span style="font-size:11px;color:#aaa;">'+shownGuests+'名</span>';
     if(honCount)html+='<span style="font-size:9px;color:#ff4444;padding:1px 4px;border:1px solid #ff444466;border-radius:2px;">本'+honCount+'</span>';
     if(bn.length)html+='<span style="font-size:9px;color:#4ade80;padding:1px 4px;border:1px solid #4ade8066;border-radius:2px;">場'+bn.length+'</span>';
     if(freeCount>0)html+='<span style="font-size:9px;color:#38bdf8;padding:1px 4px;border:1px solid #38bdf866;border-radius:2px;">F'+freeCount+'</span>';
@@ -4895,7 +4905,7 @@ const sessionTs=group[0].sessionId||group[0].startTime;
 const inTime=new Date(sessionTs).toLocaleTimeString("ja-JP",{hour:"2-digit",minute:"2-digit"});
 // 会計履歴からセッション情報を取得
 const histRec=(S.history||[]).find(h=>h.tableId===t.id&&assignmentMatchesSession(group[0],h));
-const guests=histRec?.guests||"?";
+const guests=histRec?.receiptGuests??histRec?.guests??"?";
 const honNames=histRec?(histRec.items||[]).filter(i=>i.isHonShimei).map(itemCastName).filter(Boolean):[];
 const banaiNames=histRec?(histRec.items||[]).filter(i=>i.isBanaiShimei).map(itemCastName).filter(Boolean):[];
 const note=histRec?.note||"";
@@ -4971,8 +4981,8 @@ const rv=rem(s.setEndTime);const urg=rv!==null&&rv<600000&&rv>0;const exp=rv!==n
 const tc=exp?"#ff4444":urg?"#ff6b6b":"#d4a017";const tr=rv===null?"—":exp?"- "+ts(-rv):"残 "+ts(rv);
 const hn=(s.items||[]).filter(i=>i.isHonShimei).map(itemCastName).filter(Boolean);
 const bn=(s.items||[]).filter(i=>i.isBanaiShimei).map(itemCastName).filter(Boolean);
-const honCount=hn.length;const freeCount=Math.max(0,s.guests-honCount);
-let guestStr=s.guests+'名'+(honCount>0&&freeCount>0?' (本'+honCount+' F'+freeCount+')':honCount>0?' (本'+honCount+')':' (F'+s.guests+')');
+const shownGuests=POS_CHARGES.tableGuestCount(s),honCount=hn.length;const freeCount=Math.max(0,shownGuests-honCount);
+let guestStr=shownGuests+'名'+(honCount>0&&freeCount>0?' (本'+honCount+' F'+freeCount+')':honCount>0?' (本'+honCount+')':' (F'+shownGuests+')');
 html+='<div style="display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:8px;">';
 html+='<div><div style="font-size:12px;color:#999;">'+new Date(s.startTime).toLocaleTimeString("ja-JP",{hour:"2-digit",minute:"2-digit"})+(s.setEndTime?' → '+new Date(s.setEndTime).toLocaleTimeString("ja-JP",{hour:"2-digit",minute:"2-digit"}):"")+" · "+guestStr+'</div>';
 if(hn.length||bn.length){html+='<div style="font-size:11px;margin-top:3px;">'+hn.map(n=>'<span style="color:#ff4444;margin-right:5px;">本'+n+'</span>').join("")+bn.map(n=>'<span style="color:#4ade80;margin-right:5px;">場'+n+'</span>').join("")+'</div>';}
@@ -6509,6 +6519,7 @@ function buildReceiptHTML(sessionOrEst, isEstimate){
   const et=sessionOrEst.endTime?new Date(sessionOrEst.endTime):now2;
   const dur=Math.round((et-st)/60000);
   const{grossSubtotal,subtotal,discount,tax,total,rate,discountMode}=sessionOrEst;
+  const receiptGuests=sessionOrEst.receiptGuests??sessionOrEst.guests;
 
   const isGuest=!!sessionOrEst.isGuest;
   const noteText=sessionOrEst.note||"";
@@ -6548,7 +6559,7 @@ if(isEstimate&&sessionOrEst.extraItems&&sessionOrEst.extraItems.length>0){
 <div class="rcp-logo">CLUB GENESIS</div>
 ${isGuest?"":'<div class="rcp-sub">店舗控え</div>'}
 <hr class="rcp-divider">
-<div class="rcp-meta">テーブル: <strong>${tl}</strong> &nbsp; ${sessionOrEst.guests}名様</div>
+<div class="rcp-meta">テーブル: <strong>${tl}</strong> &nbsp; ${receiptGuests}名様</div>
 <div class="rcp-meta">発行: ${now2.toLocaleString("ja-JP",{month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"})}</div>
 ${!isEstimate&&sessionOrEst.payMethod?`<div class="rcp-meta">お支払い: <strong>${sessionOrEst.payMethod==="card"?"カード":"現金"}</strong></div>`:""}
 ${(()=>{if(isGuest)return"";const _bn=[...new Set((sessionOrEst.items||[]).filter(i=>i.isBanaiExtension).flatMap(i=>i.banaiExtCastNames||[i.banaiExtCastName].filter(Boolean)))];return _bn.length?`<div class="rcp-meta">場内延長 ${_bn.map(n=>"（"+n+"）").join("")}</div>`:"";})()}
@@ -6607,7 +6618,8 @@ showEposPrintError(ip,port,e,data,isEstimate);
 // ePOS-Print XML形式でレシートデータを構築（80mm = 約42半角文字幅）
 function buildEposXML(data,isEstimate){
   if(data.isSplitBill)return buildSplitBillXML(data);
-  const{tableLabel,guests,items,grossSubtotal,subtotal,subDiscAmt,totalDiscAmt,discount,tax,total,rate,discountMode,payMethod,splits,startTime,note,isGuest}=data;
+  const{tableLabel,guests,receiptGuests,items,grossSubtotal,subtotal,subDiscAmt,totalDiscAmt,discount,tax,total,rate,discountMode,payMethod,splits,startTime,note,isGuest}=data;
+  const printedGuests=receiptGuests??guests;
   const now2=new Date();
   const W=42;
   const DIV="-".repeat(W);
@@ -6633,7 +6645,7 @@ x+=`<text>${row(lb,amt)}</text>`;
   x+='<feed line="1"/>';
   x+='<text align="left"/>';
   ln(DIV);
-  ln("テーブル: "+tableLabel+"　"+guests+"名様");
+  ln("テーブル: "+tableLabel+"　"+printedGuests+"名様");
   if(startTime){const st=new Date(startTime);ln("入店: "+st.toLocaleString("ja-JP",{month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"}));}
   const honNames=(items||[]).filter(i=>i.isHonShimei).map(i=>i.label.replace("本指名料 (","").replace(")","").replace("本指名料","").trim()).filter(Boolean);
   if(honNames.length)ln("本指名 "+honNames.map(n=>"（"+n+"）").join(""));
@@ -6704,7 +6716,7 @@ function printCheckout(){
   const s=S.sessions[at];if(!s)return;
   const tl=S.tables.find(t=>t.id===at)?.label||"";
   const totals=ct(s);
-  printReceipt({...s,...totals,tableLabel:tl,endTime:Date.now(),note:s.note||""},false);
+  printReceipt({...s,...totals,tableLabel:tl,receiptGuests:POS_CHARGES.tableGuestCount(s),endTime:Date.now(),note:s.note||""},false);
 }
 function printCheckoutGuest(){
   const s=S.sessions[at];if(!s)return;
@@ -6715,7 +6727,7 @@ function printCheckoutGuest(){
   const guestItems=(s.items||[]).filter(isGuestCatItem);
   const castItems=(s.items||[]).filter(isCastCatItem);
   const sortedItems=[...setItems,...guestItems,...castItems];
-  printReceipt({...s,...totals,tableLabel:tl,endTime:Date.now(),items:sortedItems,isGuest:true},false);
+  printReceipt({...s,...totals,tableLabel:tl,receiptGuests:POS_CHARGES.tableGuestCount(s),endTime:Date.now(),items:sortedItems,isGuest:true},false);
 }
 
 function printEstimate(){
@@ -6808,7 +6820,7 @@ function printHistReceipt(hid){
   if(!confirm("レシートを印刷しますか？"))return;
   const h=_findHistRec(hid);
   if(!h){alert("履歴が見つかりません");return;}
-  eposPrint({...h,tableLabel:h.tableLabel||""},false);
+  eposPrint({...h,tableLabel:h.tableLabel||"",receiptGuests:h.receiptGuests??POS_CHARGES.tableGuestCount(h)},false);
 }
 function printHistReceiptGuest(hid){
   if(!confirm("ゲスト用レシートを印刷しますか？"))return;
@@ -6818,7 +6830,7 @@ function printHistReceiptGuest(hid){
   const guestItems=(h.items||[]).filter(isGuestCatItem);
   const castItems=(h.items||[]).filter(isCastCatItem);
   const sortedItems=[...setItems,...guestItems,...castItems];
-  eposPrint({...h,tableLabel:h.tableLabel||"",items:sortedItems,isGuest:true},false);
+  eposPrint({...h,tableLabel:h.tableLabel||"",receiptGuests:h.receiptGuests??POS_CHARGES.tableGuestCount(h),items:sortedItems,isGuest:true},false);
 }
 
 // ===== データ分析 =====

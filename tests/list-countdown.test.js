@@ -57,6 +57,7 @@ test('both initial renders attach the same warning class and countdown updater',
   const ctx={
     now:10000000,DEV:'pc',Date,
     S:{tables:[{id:'t1',label:'T1'}],sessions:{},assignments:{}},
+    POS_CHARGES:{tableGuestCount:s=>Number(s?.guests)||1},
     rem:end=>end?end-ctx.now:null,ts:value=>String(value),isV:()=>false,itemCastName:()=>'',
     getWaitingCasts:()=>[],getBreakCasts:()=>[],getOnduty:()=>[],
     floorGridLayout:()=>({fit:false,cols:'1fr',gap:'12px'})

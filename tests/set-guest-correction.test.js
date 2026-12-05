@@ -30,6 +30,16 @@ test('current set correction updates headcounts and per-person fees, never indiv
     assert.equal(s.setEndTime,original.setEndTime);
   }
 });
+test('table and receipt headcount never falls below the first set but follows an increase in the latest extension',()=>{
+  const s=fixture();extend(s,'e1',2);
+  assert.equal(s.guests,2,'operational count follows the extension');
+  assert.equal(charges.tableGuestCount(s),3,'table and receipt count retain the first-set headcount');
+  charges.setGuests(s,'e1',4);
+  assert.equal(s.guests,4);assert.equal(charges.tableGuestCount(s),4);
+  extend(s,'e2',2);
+  assert.equal(s.guests,2,'next extension uses the selected phase count');
+  assert.equal(charges.tableGuestCount(s),3);
+});
 test('historical initial correction preserves later quantities and refreshes extension cancellation headcounts',()=>{
   for(const people of [1,2,4]){
     const s=fixture();extend(s,'e1',2);

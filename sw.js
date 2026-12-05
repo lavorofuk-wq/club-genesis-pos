@@ -1,9 +1,9 @@
-const RELEASE_VERSION = '6.167';
-const CACHE = 'genesis-pos-v6.167-auth';
-const ASSETS = ['./', './index.html', './styles.css', './list-analysis.css?v=6.167', './boot-compat.js?v=6.167', './firebase-init.js?v=6.167', './gms-json-core.js?v=6.167', './sync-core.js?v=6.167', './charge-core.js?v=6.167', './analysis-data.js?v=6.167', './list-analysis-core.js?v=6.167', './list-analysis-ui.js?v=6.167', './settings-store.js?v=6.167', './settings-editor.js?v=6.167', './settings-actions.js?v=6.167', './settings-editor.css?v=6.167', './app.js?v=6.167', './manifest.json', './icon-192.png', './icon-512.png'];
-ASSETS.push('./commercial-ui.css?v=6.167');
+const RELEASE_VERSION = '6.168';
+const CACHE = 'genesis-pos-v6.168-auth';
+const ASSETS = ['./', './index.html', './styles.css', './list-analysis.css?v=6.168', './boot-compat.js?v=6.168', './firebase-init.js?v=6.168', './gms-json-core.js?v=6.168', './sync-core.js?v=6.168', './charge-core.js?v=6.168', './analysis-data.js?v=6.168', './list-analysis-core.js?v=6.168', './list-analysis-ui.js?v=6.168', './settings-store.js?v=6.168', './settings-editor.js?v=6.168', './settings-actions.js?v=6.168', './settings-editor.css?v=6.168', './app.js?v=6.168', './manifest.json', './icon-192.png', './icon-512.png'];
+ASSETS.push('./commercial-ui.css?v=6.168');
 
-ASSETS.push('./cast-drink-change.js?v=6.167', './cast-order-attendance.js?v=6.167', './auth.css?v=6.167', './access-control.js?v=6.167', './access-ui.js?v=6.167', './account-access-ui.js?v=6.167', './account-access.css?v=6.167');
+ASSETS.push('./cast-drink-change.js?v=6.168', './cast-order-attendance.js?v=6.168', './auth.css?v=6.168', './access-control.js?v=6.168', './access-ui.js?v=6.168', './account-access-ui.js?v=6.168', './account-access.css?v=6.168');
 
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(ASSETS)).catch(()=>{}));

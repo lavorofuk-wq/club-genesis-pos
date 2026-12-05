@@ -52,9 +52,9 @@ async function main(){
       await page.locator('[data-eid="ext60"]').click();
       await page.waitForFunction(()=>!chargeSaveBusy&&S.sessions.t1.guests===2,null,{timeout:5000});
       assert.deepEqual(await page.evaluate(()=>({current:S.sessions.t1.guests,total:S.sessions.t1.totalGuests,qty:S.sessions.t1.items[0].qty})),{current:2,total:3,qty:3});
-      assert.match(await page.evaluate(()=>rFloor()),/2名/);
+      assert.match(await page.evaluate(()=>rFloor()),/3名/);
       await page.evaluate(()=>{closeFloorDetail();sv('list');});
-      assert.match(await page.locator('#list-root').innerText(),/現在の客数\s*2名/);
+      assert.match(await page.locator('#list-root').innerText(),/現在の客数\s*3名/);
       await page.evaluate(()=>{sv('floor');at='t1';openFloorDetail('t1');});
       await page.evaluate(()=>om('add-set'));
       await page.locator('#md [data-sid="set90"]').click();
@@ -105,6 +105,7 @@ async function main(){
       await page.getByRole('button',{name:'Set 60の料金訂正',exact:true}).click();
       assert.equal(await page.locator('#set-price-menu').inputValue(),'');
       assert.equal(await page.locator('#set-price-save').isDisabled(),true);
+      assert.equal(await page.locator('#set-price-single').isDisabled(),true,'multi-person set cannot enable SC');
       for(const input of ['','0','-1','1.5','100']){
         await page.locator('#set-price-guests').fill(input);assert.equal(await page.locator('#set-price-save').isDisabled(),true);
       }
@@ -119,6 +120,7 @@ async function main(){
       assert.match(await page.locator('#list-root').innerText(),/現在の客数\s*4名/);
       await page.evaluate(()=>{sv('floor');at='t1';openFloorDetail('t1');tryExt();});
       await page.locator('#extension-guests').fill('2');
+      assert.equal(await page.locator('#extension-guests').inputValue(),'2','next extension uses the latest operational count');
       await page.getByRole('checkbox',{name:'カラオケ室料',exact:true}).uncheck();
       await page.locator('[data-eid="ext60"]').click();await page.waitForFunction(()=>!chargeSaveBusy&&S.sessions.t1.guests===2);
       const extensionId=await page.evaluate(()=>S.sessions.t1.items.find(i=>i.extMinutes).id);
@@ -127,13 +129,18 @@ async function main(){
       await page.locator('#set-price-guests').fill('3');await page.locator('#set-price-save').click();
       await page.waitForFunction(()=>!chargeSaveBusy&&S.sessions.t1.items[0].qty===3);
       assert.deepEqual(await page.evaluate(()=>({current:S.sessions.t1.guests,total:S.sessions.t1.totalGuests,extension:S.sessions.t1.items.find(i=>i.extMinutes).qty})),{current:2,total:3,extension:2});
+      assert.equal(await page.evaluate(()=>POS_CHARGES.tableGuestCount(S.sessions.t1)),3);
       await page.evaluate(id=>openSetPrice(id),extensionId);
       await page.locator('#set-price-guests').fill('1');await page.locator('#set-price-single').check();
       await page.screenshot({path:path.join(output,name+'-single-correction.png'),fullPage:true});
       await page.locator('#set-price-save').click();await page.waitForFunction(()=>!chargeSaveBusy&&S.sessions.t1.guests===1);
       assert.equal(await page.evaluate(()=>S.sessions.t1.items.filter(POS_CHARGES.isSC).length),1);
       await page.evaluate(id=>openSetPrice(id),extensionId);
-      await page.locator('#set-price-guests').fill('3');await page.locator('#set-price-single').uncheck();
+      await page.locator('#set-price-guests').fill('3');
+      assert.equal(await page.locator('#set-price-save').isDisabled(),true,'SC must be explicitly cleared before increasing the corrected set to multiple guests');
+      assert.equal(await page.locator('#set-price-single').isChecked(),true);
+      assert.match(await page.locator('#set-price-preview').innerText(),/人数を1名にするか/);
+      await page.locator('#set-price-single').uncheck();
       await page.locator('#set-price-save').click();await page.waitForFunction(()=>!chargeSaveBusy&&S.sessions.t1.guests===3);
       assert.equal(await page.evaluate(()=>S.sessions.t1.items.filter(POS_CHARGES.isSC).length),0);
       await page.evaluate(()=>om('add-set'));await page.locator('#md [data-sid="set"]').click();
@@ -144,16 +151,19 @@ async function main(){
       assert.equal(await page.evaluate(()=>S.sessions.t1.items.find(i=>i.isFreeDrink&&i.groupId).qty),5);
       await page.evaluate(async id=>{chargeSessionIdentity=null;await remItem(id);},joinId);
       assert.equal(await page.evaluate(()=>S.sessions.t1.items.find(i=>i.isFreeDrink&&i.groupId).qty),3);
+      await page.evaluate(id=>{const s=S.sessions.t1;POS_CHARGES.setGuests(s,id,2);window.__qaDatabase.sessions.t1=structuredClone(s);},extensionId);
+      assert.deepEqual(await page.evaluate(()=>({operational:S.sessions.t1.guests,table:POS_CHARGES.tableGuestCount(S.sessions.t1)})),{operational:2,table:3});
       await page.evaluate(()=>{S.sessions.t1=structuredClone(window.__qaDatabase.sessions.t1);md='co2';coState={splits:[{method:'cash',amount:ct(S.sessions.t1).total}]};rModal();});
       await page.getByRole('button',{name:'会計終了を確定する',exact:false}).click();await page.waitForFunction(()=>!checkoutBusy&&S.history.length===1);
-      assert.deepEqual(await page.evaluate(()=>({current:S.history[0].guests,total:S.history[0].totalGuests})),{current:3,total:3});
+      assert.deepEqual(await page.evaluate(()=>({current:S.history[0].guests,total:S.history[0].totalGuests,receipt:S.history[0].receiptGuests})),{current:2,total:3,receipt:3});
       await page.evaluate(async()=>{window._posRole='op';window._posUid='qa-op';openTablePreparation('t1');await answerTablePreparation(true);await restoreHistoryToFloor(S.history[0].id);});
       await page.waitForFunction(()=>!!S.sessions.t1);
       await page.evaluate(()=>{at='t1';openSetPrice('set');});
       await page.locator('#set-price-guests').fill('2');await page.locator('#set-price-save').click();await page.waitForFunction(()=>!chargeSaveBusy&&S.sessions.t1.items[0].qty===2);
-      assert.deepEqual(await page.evaluate(()=>({current:S.sessions.t1.guests,total:S.sessions.t1.totalGuests})),{current:3,total:3});
+      assert.deepEqual(await page.evaluate(()=>({current:S.sessions.t1.guests,total:S.sessions.t1.totalGuests,table:POS_CHARGES.tableGuestCount(S.sessions.t1)})),{current:2,total:2,table:2});
       await page.evaluate(id=>openSetPrice(id),extensionId);await page.locator('#set-price-guests').fill('2');
-      await page.locator('#set-price-save').click();await page.waitForFunction(()=>!chargeSaveBusy&&S.sessions.t1.guests===2);
+      assert.equal(await page.locator('#set-price-save').isDisabled(),true,'unchanged extension correction remains disabled');
+      await page.evaluate(()=>closeM());
       assert.equal(await page.evaluate(()=>S.sessions.t1.totalGuests),2);
       await setup(page,'list');
       await page.evaluate(async()=>{openSetPrice('set');await addSetToSession('set',1);tryExt();});
