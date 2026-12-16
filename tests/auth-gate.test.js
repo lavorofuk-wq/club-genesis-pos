@@ -30,7 +30,7 @@ async function authHarness(options={}){
   const watchers=new Map();
   const calls={signOut:0,offline:0,reload:0,clear:0,events:[],reads:[]};
   const db={
-    goOffline(){calls.offline++;},
+    goOffline(){calls.offline++;},useEmulator(){},
     ref(path){
       return{
         once:async()=>{
@@ -48,18 +48,19 @@ async function authHarness(options={}){
   };
   let authCallback,authErrorCallback;
   const auth={
-    currentUser:null,
+    currentUser:null,useEmulator(){},
     setPersistence:async()=>{},
     onAuthStateChanged(callback,error){authCallback=callback;authErrorCallback=error;},
     async signOut(){calls.signOut++;if(signOutWait)await signOutWait.promise;this.currentUser=null;if(authCallback)await authCallback(null);}
   };
   const authFactory=()=>auth;authFactory.Auth={Persistence:{SESSION:"session"}};
   const context={
-    firebase:{apps:[{}],auth:authFactory,database:()=>db},PosAccess:access,
+    __posDemo:true,
+    firebase:{apps:[],initializeApp(options){this.apps.push({options});},app(){return this.apps[0];},auth:authFactory,database:()=>db},PosAccess:access,
     document:{readyState:"complete",getElementById:id=>nodes.get(id)||null},
     console:{error(){}},setTimeout(){return 1;},clearTimeout(){},
     Event:class{constructor(type){this.type=type;}},CustomEvent:class{constructor(type,options){this.type=type;this.detail=options.detail;}},
-    location:{hostname:"localhost",reload(){calls.reload++;}},
+    location:{hostname:"127.0.0.1",origin:"http://127.0.0.1:4189",reload(){calls.reload++;}},
     dispatchEvent(event){calls.events.push({type:event.type,role:this._posRole,uid:this._posUid});},
     posClearPrivateState(){calls.clear++;}
   };

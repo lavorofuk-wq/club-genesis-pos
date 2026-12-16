@@ -1,4 +1,29 @@
 /* Conventional business UI. Screen-only rules preserve receipt formatting. */
+#pos-dev-label {display:none;}
+@media screen {
+  html.pos-development {--pos-dev-height:calc(24px + env(safe-area-inset-top,0px));}
+  .pos-development #pos-dev-label {
+    position:fixed;inset:0 0 auto;z-index:1000001;display:block;
+    height:var(--pos-dev-height);padding-top:env(safe-area-inset-top,0px);
+    background:#853a0c;color:#fff;font-size:13px;font-weight:700;
+    line-height:24px;text-align:center;letter-spacing:.15em;pointer-events:none;
+  }
+  .pos-development #app {padding-top:var(--pos-dev-height);}
+  .pos-development header {top:var(--pos-dev-height);}
+  .pos-development .mo,.pos-development .se-overlay,.pos-development #floor-order-modal {top:var(--pos-dev-height)!important;}
+  .pos-development .mb {max-height:min(85vh,calc(100dvh - var(--pos-dev-height) - 16px));}
+  .pos-development .se-dialog {max-height:min(90dvh,calc(100dvh - var(--pos-dev-height) - 24px));}
+  .pos-development #fom-inner {max-height:min(96vh,calc(100dvh - var(--pos-dev-height) - 16px))!important;}
+  .pos-development #dev-print-preview[open] {
+    margin:auto;padding:16px;display:flex;flex-direction:column;gap:12px;
+    width:min(420px,94vw);max-height:calc(100dvh - 2 * var(--pos-dev-height) - 16px);
+    border:1px solid #8997a5;background:#fff;color:#172b4d;font-size:14px;
+  }
+  .pos-development #dev-print-preview::backdrop {background:rgb(15 23 42 / .42);}
+  #dev-print-preview strong {color:#853a0c;}
+  #dev-print-preview pre {overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font:13px/1.5 monospace;}
+  #dev-print-preview button {min-height:42px;flex-shrink:0;}
+}
 @media screen {
   :root {
     --gms-bg:#eef0f2; --gms-surface:#fff; --gms-surface-muted:#f1f3f5;

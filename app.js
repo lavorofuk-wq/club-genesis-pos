@@ -4,7 +4,7 @@ const DM={castCustomItems:[],normalSets:[],sets:[{id:"s1",label:"セット料金
 const DT=[{id:"t1",label:"テーブル 1",vip:false},{id:"t2",label:"テーブル 2",vip:false},{id:"t3",label:"テーブル 3",vip:false},{id:"t4",label:"テーブル 4",vip:false},{id:"t5",label:"テーブル 5",vip:false},{id:"t6",label:"テーブル 6",vip:false},{id:"t7",label:"テーブル 7",vip:false},{id:"t8",label:"テーブル 8",vip:false},{id:"va",label:"VIP-A",vip:true},{id:"vb",label:"VIP-B",vip:true}];
 
 // ===== STATE =====
-const APP_VERSION="6.169";
+const APP_VERSION="6.170";
 const GMS_JSON=window.GmsJsonCore;
 const POS_SYNC=window.PosSyncCore;
 const CAST_ORDER_ATTENDANCE=window.PosCastOrderAttendance;
@@ -813,7 +813,11 @@ function initFB(){
   // 自分が最新バージョンならFirebaseにブロードキャスト（古い端末への再読み込み要求用）
   db.ref(FB_ROOT+"/appVersion").once("value",snap=>{
 rememberServerAppVersion(snap.val());
-if((!window.PosAccess||window._posRole==="op")&&_verNum(APP_VERSION)>=_verNum(snap.val()||"0"))guardedSet("appVersion",APP_VERSION,{allowBeforeFirstSync:true,silent:true}).catch(()=>{});
+// A same-version OP sign-in must not invalidate a pending preview transaction.
+const shouldPublish=window.posFirebaseEnvironment?.mode==="hosted"
+  ?_verNum(APP_VERSION)>_verNum(snap.val()||"0")
+  :_verNum(APP_VERSION)>=_verNum(snap.val()||"0");
+if((!window.PosAccess||window._posRole==="op")&&shouldPublish)guardedSet("appVersion",APP_VERSION,{allowBeforeFirstSync:true,silent:true}).catch(()=>{});
   });
   // Service Workerの更新を即座にチェック
   if('serviceWorker' in navigator){
@@ -1367,7 +1371,16 @@ async function guardedScopedCommit(root,updates,options={}){
     for(const path of Object.keys(prepared)){
       if(!path.startsWith(FB_ROOT+"/history/"))continue;
       delete writeSet[path];
-      for(const key of ["items","_rev","_nodeWriteNonce","_nodeWriteVersion"])writeSet[path+"/"+key]=prepared[path][key];
+      const original=getPathValue(root,stripRootPath(path));
+      for(const key of ["_rev","_nodeWriteNonce","_nodeWriteVersion"])writeSet[path+"/"+key]=prepared[path][key];
+      prepared[path].items.forEach((item,index)=>{
+        if(!item)return;
+        const before=original.items[index],itemPath=path+"/items/"+index;
+        if(item.castName!==before.castName)writeSet[itemPath+"/castName"]=item.castName;
+        if(Array.isArray(item.backTargetCastNames))item.backTargetCastNames.forEach((name,target)=>{
+          if(name!==before.backTargetCastNames?.[target])writeSet[itemPath+"/backTargetCastNames/"+target]=name;
+        });
+      });
     }
   }
   try{await window._db.ref("/").update(withWriteGate(writeSet));}
@@ -2760,7 +2773,9 @@ async function checkout(){
   const splits=coState.splits.map(sp=>({...sp}));
   const initialPaymentError=checkoutPaymentError(ct(identity).total,splits);
   if(initialPaymentError){failCheckout({userMessage:initialPaymentError});return;}
-  const shouldPrintStoreCopy=confirm("支払方法などを記載した完成された店舗控えを印刷しますか？");
+  const shouldPrintStoreCopy=confirm(typeof window!=="undefined"&&window.posFirebaseEnvironment?.mode==="hosted"
+    ?"開発環境で店舗控えをプレビューしますか？ プリンターには送信しません。"
+    :"支払方法などを記載した完成された店舗控えを印刷しますか？");
   checkoutBusy=true;
   checkoutError="";
   setCheckoutProgress("未保存のオーダーを保存中",20);
@@ -2991,7 +3006,7 @@ function renderOrderPartial(){refreshFloorModal();}
 
 function updateNav(){
   const inBiz=!!S.activeBizDay;
-  const isAdmin=posIsOp()&&sessionStorage.getItem("genesis_admin")==="1";
+  const isAdmin=posIsOp()&&sessionStorage.getItem(posAdminStorageKey())==="1";
   const nav=document.getElementById("main-nav");
   if(nav)nav.style.display="flex"; // 常時表示
   const opsBtn=document.getElementById("ops-btn");
@@ -3230,7 +3245,7 @@ return '<div style="height:'+colH+';overflow-y:auto;margin-bottom:6px;">'+inner+
 +'</div>'
 +'</div></div>';
 // BOTTOM
-const _isAdmin=posIsOp()&&sessionStorage.getItem("genesis_admin")==="1";
+const _isAdmin=posIsOp()&&sessionStorage.getItem(posAdminStorageKey())==="1";
 html+='<div style="flex-shrink:0;display:flex;align-items:center;gap:8px;padding-top:8px;border-top:1px solid rgba(255,255,255,.06);">'
 +'<div style="flex:1;"><div style="font-size:'+fColH+';color:#666;margin-bottom:2px;">合計</div>'
 +'<div style="font-size:'+fTotal+';font-weight:700;color:#d4a017;" id="fom-total">'+pAmt(total)+'</div></div>'
@@ -4236,7 +4251,9 @@ function gmsClosingPayload(dayId,opts={}){
   return payload;
 }
 function gmsCanManageSubmissions(){return typeof window==="undefined"||posIsOp();}
-function gmsIsolated(){return typeof window!=="undefined"&&window.posCashierApi?.isolated?.()===true;}
+function gmsIsolated(){
+  return typeof window!=="undefined"&&(window.posFirebaseEnvironment?.mode==="hosted"||window.posCashierApi?.isolated?.()===true);
+}
 function gmsDownloadPayload(payload){
   const blob=new Blob([JSON.stringify(payload,null,2)],{type:"application/json;charset=utf-8"});
   const url=URL.createObjectURL(blob);
@@ -5843,12 +5860,9 @@ function getBizDayEnd(t){
 function rSettings(){return getSettingsEditor().renderList(stab);}
 
 // ===== 管理タブ =====
-function rAdmin(){
-  if(!posIsOp())return '<div style="padding:20px;color:#666;">この機能の利用権限がありません</div>';
-  let html='<div style="max-width:680px;margin:0 auto;">';
-  html+='<h2 style="font-family:\'Cormorant Garamond\',serif;font-size:22px;color:#d4a017;margin-bottom:16px;">管理</h2>';
-  // プリンター設定
-  html+='<div class="glass" style="border-radius:8px;padding:16px;margin-bottom:16px;border:1px solid rgba(74,222,128,.2);">';
+function printerSettingsHtml(){
+  if(posHostedDev())return '<p class="glass" style="padding:16px;margin-bottom:16px;">開発環境ではレシートと概算をプレビューできます。店舗のプリンターへの送信と接続設定は無効です。</p>';
+  let html='<div class="glass" style="border-radius:8px;padding:16px;margin-bottom:16px;border:1px solid rgba(74,222,128,.2);">';
   html+='<div class="st" style="color:#4ade80;margin-bottom:12px;">プリンター設定（Epson TM-T88VII）</div>';
   html+='<div style="font-size:11px;color:#666;margin-bottom:12px;">Epson ePOS SDK経由でWi-Fi印刷。プリンターと同じWi-Fiに接続してください。</div>';
   html+='<div style="display:flex;gap:8px;margin-bottom:10px;">';
@@ -5866,6 +5880,13 @@ function rAdmin(){
   html+='<button class="btn" onclick="testPrint()" style="flex:1;padding:10px;font-size:13px;font-weight:600;border-radius:6px;background:rgba(74,222,128,.1);border:1px solid rgba(74,222,128,.25);color:#4ade80;touch-action:manipulation;">テスト印刷</button>';
   html+='</div>';
   html+='</div>';
+  return html;
+}
+function rAdmin(){
+  if(!posIsOp())return '<div style="padding:20px;color:#666;">この機能の利用権限がありません</div>';
+  let html='<div style="max-width:680px;margin:0 auto;">';
+  html+='<h2 style="font-family:\'Cormorant Garamond\',serif;font-size:22px;color:#d4a017;margin-bottom:16px;">管理</h2>';
+  html+=printerSettingsHtml();
   html+='<div class="glass" style="border-radius:8px;padding:16px;margin-bottom:16px;border:1px solid rgba(56,189,248,.2);">';
   html+='<div class="st" style="color:#38bdf8;margin-bottom:4px;">Backup</div>';
   html+='<div style="font-size:11px;color:#666;margin-bottom:10px;">営業終了ごとに当営業日データを個別保存（蓄積）。削除操作の影響を受けません。</div>';
@@ -6378,6 +6399,7 @@ function dc2(id){
   render();
 }
 function savePrinterConfig(){
+  if(posHostedDev())return alert("開発環境ではプリンター設定を保存できません。");
   const ip=(document.getElementById("printer-ip")?.value||"").trim();
   const port=parseInt(document.getElementById("printer-port")?.value)||8008;
   if(!ip){alert("IPアドレスを入力してください");return;}
@@ -6402,6 +6424,7 @@ queueSettingSave("config",newConfig)
 }
 
 function testPrint(){
+  if(posHostedDev())return alert("開発環境ではテスト印刷できません。");
   const ip=(document.getElementById("printer-ip")?.value||S.config.printerIP||"").trim();
   const port=parseInt(document.getElementById("printer-port")?.value||S.config.printerPort)||8008;
   if(!ip){alert("IPアドレスを入力してください");return;}
@@ -6429,6 +6452,7 @@ function eposServiceUrls(ip,port){
   return urls;
 }
 async function postEposSoap(url,soap){
+  if(posHostedDev())throw new Error("開発環境ではプリンターへの送信は無効です。");
   const res=await fetch(url,{method:"POST",headers:{"Content-Type":"text/xml; charset=utf-8","SOAPAction":""},body:soap});
   if(!res.ok)throw new Error("HTTP "+res.status);
   const body=await res.text();
@@ -6441,6 +6465,7 @@ async function postEposSoap(url,soap){
 }
 
 async function testPrintXML(ip,port){
+  if(posHostedDev())return alert("開発環境ではテスト印刷できません。");
   const now2=new Date();
   const xml='<text lang="ja" smooth="true"/>'
 +'<text dh="true" dw="true" align="center"/>'+`<text>CLUB GENESIS\n</text>`
@@ -6689,6 +6714,29 @@ ${!isGuest&&noteText?`<hr class="rcp-divider"><div class="rcp-meta" style="word-
 }
 
 // ===== ePOS PRINT =====
+function confirmPrint(message){
+  return confirm(posHostedDev()?"開発環境でプレビューしますか？ プリンターには送信しません。":message);
+}
+function previewDevPrint(xml){
+  // Extract only plain text from the same XML the store printer would receive.
+  const receipt=new DOMParser().parseFromString("<receipt>"+xml+"</receipt>","application/xml");
+  if(receipt.querySelector("parsererror"))return alert("印刷内容をプレビューできませんでした。");
+  document.getElementById("dev-print-preview")?.remove();
+  const dialog=document.createElement("dialog");
+  dialog.id="dev-print-preview";
+  dialog.setAttribute("aria-label","開発環境 印刷プレビュー");
+  const title=document.createElement("strong"),body=document.createElement("pre"),close=document.createElement("button");
+  title.textContent="開発環境のプレビューです。プリンターには送信しません。";
+  body.textContent=Array.from(receipt.querySelectorAll("text,feed"),node=>
+    node.nodeName==="feed"?"\n".repeat(Math.min(4,Number(node.getAttribute("line"))||1)):node.textContent
+  ).join("").trim();
+  close.type="button";close.className="btn gbg";close.textContent="閉じる";
+  close.addEventListener("click",()=>dialog.close());
+  dialog.addEventListener("close",()=>dialog.remove(),{once:true});
+  dialog.append(title,body,close);
+  document.body.append(dialog);
+  dialog.showModal();
+}
 // ePOS-Print XML APIで印刷し、失敗時は通常印刷を選択できる。
 function eposPrint(data, isEstimate){
   const ip=S.config.printerIP||'192.168.150.76';
@@ -6701,6 +6749,7 @@ function eposPrint(data, isEstimate){
 async function eposPrintXML(ip,data,isEstimate){
   const port=S.config.printerPort||8008;
   const xml=buildEposXML(data,isEstimate);
+  if(posHostedDev())return previewDevPrint(xml);
   const soap='<?xml version="1.0" encoding="utf-8"?><s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body><epos-print xmlns="http://www.epson-pos.com/schemas/2011/03/epos-print">'+xml+'</epos-print></s:Body></s:Envelope>';
   let lastError=null;
   try{
@@ -6795,6 +6844,7 @@ if(dItems.length){x+='<feed line="1"/>'; ln("--- 割引 ---"); dItems.forEach(pr
 }
 
 function printReceiptFallback(data,isEstimate){
+  if(posHostedDev())return previewDevPrint(buildEposXML(data,isEstimate));
   const el=document.getElementById("receipt-print-area");
   if(!el)return;
   el.innerHTML=buildReceiptHTML(data,isEstimate);
@@ -6809,7 +6859,7 @@ function showEposPrintError(ip,port,e,data,isEstimate){
 }
 
 function printReceipt(data, isEstimate){
-  if(!confirm("レシートを印刷しますか？"))return;
+  if(!confirmPrint("レシートを印刷しますか？"))return;
   eposPrint(data,isEstimate);
 }
 
@@ -6832,7 +6882,7 @@ function printCheckoutGuest(){
 }
 
 function printEstimate(){
-  if(!confirm("概算を印刷しますか？"))return;
+  if(!confirmPrint("概算を印刷しますか？"))return;
   const s=S.sessions[at];if(!s)return;
   const tl=S.tables.find(t=>t.id===at)?.label||"";
   const estimateRoomType=sessionRoomType(s);
@@ -6873,6 +6923,7 @@ ln("--------------------------------");
   if(rCustom)estLine("【+"+estCustomMin+"分延長"+roomSuffix+"】",rCustom);
 
   x+='<feed line="3"/><cut type="feed"/>';
+  if(posHostedDev())return previewDevPrint(x);
   const url="https://"+ip+":"+port+"/cgi-bin/epos/service.cgi?devid=local_printer&timeout=10000";
   const soap='<?xml version="1.0" encoding="utf-8"?><s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body><epos-print xmlns="http://www.epson-pos.com/schemas/2011/03/epos-print">'+x+'</epos-print></s:Body></s:Envelope>';
   fetch(url,{method:"POST",headers:{"Content-Type":"text/xml; charset=utf-8","SOAPAction":""},body:soap})
@@ -6918,13 +6969,13 @@ function _findHistRec(hid){
   return h||null;
 }
 function printHistReceipt(hid){
-  if(!confirm("レシートを印刷しますか？"))return;
+  if(!confirmPrint("レシートを印刷しますか？"))return;
   const h=_findHistRec(hid);
   if(!h){alert("履歴が見つかりません");return;}
   eposPrint({...h,tableLabel:h.tableLabel||"",receiptGuests:h.receiptGuests??POS_CHARGES.tableGuestCount(h)},false);
 }
 function printHistReceiptGuest(hid){
-  if(!confirm("ゲスト用レシートを印刷しますか？"))return;
+  if(!confirmPrint("ゲスト用レシートを印刷しますか？"))return;
   const h=_findHistRec(hid);
   if(!h){alert("履歴が見つかりません");return;}
   const setItems=(h.items||[]).filter(isSetCatItem);
@@ -7905,7 +7956,7 @@ h='<div class="mo" onclick="closeM()"><div class="mb" onclick="event.stopPropaga
   +'</div></div>';
   }
   else if(md==="mgmtMenu"){
-const isAdm=sessionStorage.getItem("genesis_admin")==="1";
+const isAdm=sessionStorage.getItem(posAdminStorageKey())==="1";
 const admLbl=isAdm?"管理モード（オン中）":"管理モード";
 const admCol=isAdm?"rgba(212,160,23,.18)":"rgba(255,255,255,.05)";
 const admBdr=isAdm?"rgba(212,160,23,.35)":"rgba(255,255,255,.1)";
@@ -9976,16 +10027,16 @@ if(t.tagName==='INPUT'||t.tagName==='TEXTAREA'||t.tagName==='SELECT'){
 // ===== 管理モード =====
 function toggleAdminMode(){
   if(!posRequireView("admin"))return;
-  const isAdmin=posIsOp()&&sessionStorage.getItem("genesis_admin")==="1";
+  const isAdmin=posIsOp()&&sessionStorage.getItem(posAdminStorageKey())==="1";
   if(isAdmin){
 // OFFにする
-sessionStorage.removeItem("genesis_admin");
+sessionStorage.removeItem(posAdminStorageKey());
 if(vw==="settings"){vw="floor";render();}else render();
   }else{
 // ONにする（アクセスコード入力）
 const code=prompt("管理モードのアクセスコードを入力してください");
 if(code==="gen"){
-  sessionStorage.setItem("genesis_admin","1");
+  sessionStorage.setItem(posAdminStorageKey(),"1");
   render();
 }else if(code!==null){
   alert("アクセスコードが違います");
@@ -10023,8 +10074,8 @@ function boot(){
 	  window.addEventListener("fbError",e=>{
 	    setMsg("Firebase初期化エラー",(e.detail&&e.detail.message)?e.detail.message:"再読み込みしてください");
 	  },{once:true});
-	  setTimeout(()=>{if(!window._fbReady)setMsg("Firebase接続に時間がかかっています","このまま待機しています。Wi-Fiが安定しているか確認してください");},10000);
-	  setTimeout(()=>{if(!window._fbReady)setMsg("Firebase接続を継続確認中...","まだ接続できていません。必要なら再読み込みしてください");},30000);
-	  setTimeout(()=>{if(!window._fbReady)setMsg("Firebase接続未完了","回線確認後、再読み込みしてください");},60000);
+	  setTimeout(()=>{if(!window._fbReady&&!window._fbInitError)setMsg("Firebase接続に時間がかかっています","このまま待機しています。Wi-Fiが安定しているか確認してください");},10000);
+	  setTimeout(()=>{if(!window._fbReady&&!window._fbInitError)setMsg("Firebase接続を継続確認中...","まだ接続できていません。必要なら再読み込みしてください");},30000);
+	  setTimeout(()=>{if(!window._fbReady&&!window._fbInitError)setMsg("Firebase接続未完了","回線確認後、再読み込みしてください");},60000);
 	}
 	waitFirebaseReadyForBoot();

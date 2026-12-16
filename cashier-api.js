@@ -1,7 +1,13 @@
 (function(){
   'use strict';
-  const isolated=()=>window.__posDemo===true && location.origin==='http://127.0.0.1:4189' && window.FB_ROOT==='pos-dev' &&
-    window.firebase?.app().options.projectId==='demo-genesis-pos';
+  function isolated(){
+    const env=window.posFirebaseEnvironment;
+    if(!env||env.origin!==location.origin||window.FB_ROOT!=='pos-dev'||window.BACKUP_ROOT!=='backup-dev')return false;
+    const app=window.firebase?.app().options;
+    if(!app||app.projectId!==env.projectId||app.databaseURL!==env.databaseURL)return false;
+    return (env.mode==='demo'&&env.projectId==='demo-genesis-pos')||
+      (env.mode==='hosted'&&env.projectId==='club-genesis-pos-dev');
+  }
   const available=()=>isolated() && !window._posAccessInvalidated && window._posRole==='cashier' &&
     window._posUid && firebase.auth().currentUser?.uid===window._posUid && !S.cashierReEdit;
   const reject=userMessage=>{throw Object.assign(new Error('CASHIER_REQUEST_REJECTED'),{userMessage});};
@@ -14,7 +20,8 @@
     const token=await firebase.auth().currentUser.getIdToken();
     check(uid);
     if(epoch!==generation)reject('営業状態が変わりました。');
-    const response=await fetch('/cashier/'+action,{method:'POST',cache:'no-store',redirect:'error',
+    const url=window.posFirebaseEnvironment.mode==='hosted'?'/api/cashier?operation='+action:'/cashier/'+action;
+    const response=await fetch(url,{method:'POST',cache:'no-store',redirect:'error',mode:'same-origin',referrerPolicy:'same-origin',
       headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(body),signal:AbortSignal.timeout(30000)});
     const result=await response.json();
     if(!response.ok)reject(result.message||'操作に失敗しました。最新データを確認してください。');

@@ -6,7 +6,7 @@ const path=require('node:path');
 const vm=require('node:vm');
 const root=path.resolve(__dirname,'..');
 const read=file=>fs.readFileSync(path.join(root,file),'utf8');
-function build(){
+function browserAssets(){
   const worker=read('sw.js');
   const version=read('app.js').match(/^const APP_VERSION="([\d.]+)"/m)[1];
   if(!worker.includes("RELEASE_VERSION = '"+version+"'"))throw Error('Version mismatch');
@@ -23,15 +23,24 @@ function build(){
   for(const [,url] of html.matchAll(/(?:src|href)="([\w.-]+\?v=[\d.]+)"/g)){
     if(!assets.includes('./'+url)||!url.endsWith('?v='+version))throw Error('Missing '+url);
   }
-  html=html.replace('<head>','<head><script>window.__posDemo=true;</script>').replace(/<link[^>]*https:[^>]*>/g,'');
-  if(!html.includes('window.__posDemo=true;'))throw Error('Demo only');
   files.set('/index.html',Buffer.from(html));
-  files.set('/',files.get('/index.html'));
   // Never serve the shared Firebase configuration, even if initialization
   // fails or is attempted without the local demo marker.
   const init=read('firebase-init.js').replace(/^  const cfg=\{.*\};$/m,'  const cfg=null;');
   if(init.includes('club-genesis-5cba7')||!init.includes('const cfg=null;'))throw Error('Firebase isolation failed');
   files.set('/firebase-init.js',Buffer.from(init));
+  const consoleLink='https://console.firebase.google.com/project/club-genesis-5cba7/authentication/users';
+  files.set('/account-access-ui.js',Buffer.from(read('account-access-ui.js').replace(consoleLink,
+    'https://console.firebase.google.com/project/club-genesis-pos-dev/authentication/users')));
+  return files;
+}
+function build(){
+  const files=browserAssets();
+  const html=files.get('/index.html').toString()
+    .replace('<head>','<head><script>window.__posDemo=true;</script>').replace(/<link[^>]*https:[^>]*>/g,'');
+  if(!html.includes('window.__posDemo=true;'))throw Error('Demo only');
+  files.set('/index.html',Buffer.from(html));
+  files.set('/',files.get('/index.html'));
   return files;
 }
 if(require.main===module){
@@ -40,4 +49,4 @@ if(require.main===module){
   const files=build();
   console.log('Isolated preview compiled:',files.size,'assets and routes');
 }
-module.exports={build};
+module.exports={build,browserAssets};

@@ -1,7 +1,9 @@
 // Usage: node scripts/check-login-ui.cjs <playwright module path> [output directory]
-// Serves the real index and firebase-init on loopback. Firebase Auth and the two
+// Serves local files via intercepted requests. Firebase Auth and the two
 // authorization reads are in-memory mocks; no SDK, external API or business data is used.
-const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),http=require('node:http');
+const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
+const {previewAssets}=require('./build-preview.cjs');
+const {build}=require('../dev-server/build.cjs');
 const {chromium}=require(process.argv[2]||'playwright');
 const root=path.resolve(__dirname,'..'),output=path.resolve(process.argv[3]||path.join(root,'.codex-artifacts','login-ui-qa'));
 function installAuthFixture(){
@@ -10,6 +12,7 @@ function installAuthFixture(){
   const snapshot=value=>({val:()=>value});
   const auth={
     currentUser:null,
+    useEmulator(){},
     async setPersistence(value){qa.persistence=value;},
     onAuthStateChanged(listener){authListener=listener;queueMicrotask(()=>listener(null));return()=>{authListener=null;};},
     signInWithEmailAndPassword(email,password){
@@ -22,6 +25,7 @@ function installAuthFixture(){
     }
   };
   const database={
+    useEmulator(){},
     ref(key){
       if(!/^access\/(authorizedUsers|roles)\/qa-login-user$/.test(key))throw new Error('Unexpected login QA database path: '+key);
       const ref={
@@ -35,12 +39,12 @@ function installAuthFixture(){
     goOffline(){qa.offline++;}
   };
   const authFactory=()=>auth;authFactory.Auth={Persistence:{SESSION:'qa-session'}};
-  window.firebase={apps:[{}],initializeApp(){throw new Error('Real Firebase initialization must not run');},auth:authFactory,database:()=>database};
+  window.firebase={apps:[],initializeApp(options){this.apps.push({options});},app(){return this.apps[0];},auth:authFactory,database:()=>database};
   qa.finish=async({error=null,allowed=true,role='cashier'}={})=>{
     const pending=qa.pending;if(!pending)throw new Error('No pending QA sign-in');qa.pending=null;
     if(error){pending.reject({code:error});return;}
     permissions={'access/authorizedUsers/qa-login-user':allowed,'access/roles/qa-login-user':role};
-    auth.currentUser={uid:'qa-login-user',email:'qa-login@example.test'};
+    auth.currentUser={uid:'qa-login-user',email:'qa-login@example.test',getIdToken:async()=>'mock-id-token'};
     pending.resolve({user:auth.currentUser});if(authListener)await authListener(auth.currentUser);
   };
   // Keep the real authentication callback and authorization checks. Stop only the
@@ -90,29 +94,39 @@ async function fillAndSubmit(page,{enter=false}={}){
 }
 async function main(){
   fs.mkdirSync(output,{recursive:true});
-  const server=http.createServer((req,res)=>{
-    const url=new URL(req.url,'http://localhost'),file=path.resolve(root,'.'+(url.pathname==='/'?'/index.html':url.pathname));
-    if(!file.startsWith(root+path.sep)||!fs.existsSync(file)||!fs.statSync(file).isFile()){res.writeHead(404).end();return;}
-    res.setHeader('Content-Type',({'.html':'text/html','.js':'application/javascript','.css':'text/css'})[path.extname(file)]||'application/octet-stream');
-    res.setHeader('Cache-Control','no-store');let body=fs.readFileSync(file);
+  const branch='club-genesis-pos-git-dev-fixture.vercel.app';
+  const files={main:build(),dev:previewAssets({VERCEL_ENV:'preview',VERCEL_GIT_COMMIT_REF:'dev',
+    VERCEL_BRANCH_URL:branch,VERCEL_URL:'club-genesis-pos-build-fixture.vercel.app'})};
+  function serve(route,origin,mode){
+    const url=new URL(route.request().url()),file=url.pathname==='/'?'/index.html':url.pathname;
+    if(url.origin!==origin||!files[mode].has(file))return route.abort();
+    const contentType=({'.html':'text/html','.js':'application/javascript','.css':'text/css'})[path.extname(file)]||'application/octet-stream';
+    let body=files[mode].get(file);
     if(path.basename(file)==='index.html'){
       body=body.toString().replace(/<link[^>]*https:[^>]*>/g,'');
       if(url.searchParams.get('login-ui-mode')==='main')body=body.replace(/<link[^>]*href="commercial-ui\.css[^>]*>/g,'');
     }
-    res.end(body);
-  });
-  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
-  const origin='http://127.0.0.1:'+server.address().port;let browser;
+    return route.fulfill({body,contentType,headers:{'Cache-Control':'no-store','Referrer-Policy':'no-referrer'}});
+  }
+  let browser;
   try{
     browser=await chromium.launch({channel:'chrome',headless:true});
     for(const mode of ['main','dev'])for(const [name,width,height] of [['desktop',1440,1000],['tablet',768,1024],['mobile',390,844],['landscape-short',844,390],['mobile-short',390,568]]){
       const context=await browser.newContext({viewport:{width,height},hasTouch:width<=1024,timezoneId:'Asia/Tokyo',serviceWorkers:'block'});
-      await context.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
+      const origin=mode==='main'?'http://127.0.0.1:4189':'https://'+branch;
+      await context.route('**/*',route=>serve(route,origin,mode));
       await context.addInitScript(installAuthFixture);
       const page=await context.newPage(),errors=[];page.on('pageerror',error=>errors.push(error.message));
       const label=mode+'-'+name;
       await page.goto(origin+'/?login-ui-mode='+mode);await page.locator('#auth-gate').waitFor({state:'visible'});
       assert.equal(await page.locator('#auth-title').innerText(),'スタッフログイン');
+      assert.equal(await page.isVisible('#pos-dev-label'),mode==='dev');
+      if(mode==='dev'){
+        assert.equal(await page.innerText('#pos-dev-label'),'開発環境');
+        const gate=await page.locator('#auth-gate').boundingBox();
+        const label=await page.locator('#pos-dev-label').boundingBox();
+        assert.ok(gate.y>=label.y+label.height);
+      }
       assert.equal(await page.locator('#app').isVisible(),false,'unauthenticated app stays hidden');
       assert.equal(await page.evaluate(()=>window.__qaAuth.persistence),'qa-session');
       assert.equal(await page.evaluate(()=>window.__qaAuth.exposed),0);
@@ -138,6 +152,45 @@ async function main(){
       await page.screenshot({path:path.join(output,label+'-unauthorized.png'),fullPage:true});
       await fillAndSubmit(page);await page.evaluate(()=>window.__qaAuth.finish({allowed:true,role:'cashier'}));
       await page.locator('#app').waitFor({state:'visible'});
+      assert.equal(await page.isVisible('#pos-dev-label'),mode==='dev');
+      if(mode==='dev'){
+        const header=await page.locator('header').boundingBox();
+        const label=await page.locator('#pos-dev-label').boundingBox();
+        assert.ok(header.y>=label.y+label.height);
+        // Exercise the browser's actual Origin header with the deployment's
+        // page-level no-referrer policy. The response below is entirely local.
+        let request;
+        await page.route(origin+'/api/cashier?operation=export',route=>{
+          request=route.request();
+          return route.fulfill({json:{payload:{latest:true}}});
+        });
+        assert.deepEqual(await page.evaluate(async()=>{
+          const sync=window._fbFirstSync,connected=window._fbConnected;
+          window._fbFirstSync=window._fbConnected=true;
+          try{return await window.posCashierApi.exportLatest();}
+          finally{window._fbFirstSync=sync;window._fbConnected=connected;}
+        }),{latest:true});
+        assert.equal(request.method(),'POST');
+        assert.equal(request.headers().origin,origin);
+        assert.equal(request.headers().authorization,'Bearer mock-id-token');
+        assert.deepEqual(request.postDataJSON(),{});
+        // Use actual receipt XML (including literal markup in a table name).
+        // No print dialogs, HTML injection or printer requests are allowed.
+        await page.evaluate(()=>{
+          window.print=()=>{throw Error('Unexpected print dialog');};
+          eposPrint({isSplitBill:true,tableLabel:'QA <img src="unused">',total:1200,splitPeople:3},false);
+        });
+        const preview=page.locator('#dev-print-preview[open]');
+        await preview.waitFor({state:'visible'});
+        assert.match(await preview.innerText(),/QA <img src="unused">/);
+        assert.match(await preview.innerText(),/400/);
+        assert.equal(await preview.locator('img').count(),0);
+        const box=await preview.boundingBox();
+        assert.ok(box.y>=label.height&&box.y+box.height<=height+1&&box.x>=0&&box.x+box.width<=width+1);
+        await page.screenshot({path:path.join(output,mode+'-'+name+'-print-preview.png')});
+        await preview.locator('button').click();
+        await preview.waitFor({state:'detached'});
+      }
       assert.equal(await page.locator('#auth-gate').isVisible(),false,'authorized user leaves login');
       assert.deepEqual(await page.evaluate(()=>({ready:window._fbReady,uid:window._posUid,role:window._posRole,exposed:window.__qaAuth.exposed,writes:window.__qaAuth.writes})),{ready:true,uid:'qa-login-user',role:'cashier',exposed:1,writes:0});
       assert.equal(await page.locator('#auth-password').inputValue(),'');
@@ -152,6 +205,6 @@ async function main(){
       console.log(label+': login, Enter, pending, error, authorization, logout and responsive layout passed');
       await context.close();
     }
-  }finally{if(browser)await browser.close();await new Promise(resolve=>server.close(resolve));}
+  }finally{if(browser)await browser.close();}
 }
 main().catch(error=>{console.error(error);process.exitCode=1;});

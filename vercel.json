@@ -1,4 +1,9 @@
 {
+  "buildCommand": "npm run build",
+  "outputDirectory": "dist",
+  "functions": {
+    "api/cashier.js": { "includeFiles": "app.js" }
+  },
   "headers": [
     {
       "source": "/(.*)",

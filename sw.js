@@ -1,10 +1,10 @@
-const RELEASE_VERSION = '6.169';
-const CACHE = 'genesis-pos-v6.169-auth';
-const ASSETS = ['./', './index.html', './styles.css', './list-analysis.css?v=6.169', './boot-compat.js?v=6.169', './firebase-init.js?v=6.169', './gms-json-core.js?v=6.169', './sync-core.js?v=6.169', './charge-core.js?v=6.169', './analysis-data.js?v=6.169', './list-analysis-core.js?v=6.169', './list-analysis-ui.js?v=6.169', './settings-store.js?v=6.169', './settings-editor.js?v=6.169', './settings-actions.js?v=6.169', './settings-editor.css?v=6.169', './app.js?v=6.169', './manifest.json', './icon-192.png', './icon-512.png'];
-ASSETS.push('./cashier-api.js?v=6.169','./cashier-state.js?v=6.169');
-ASSETS.push('./commercial-ui.css?v=6.169');
+const RELEASE_VERSION = '6.170';
+const CACHE = 'genesis-pos-v6.170-auth';
+const ASSETS = ['./', './index.html', './styles.css', './list-analysis.css?v=6.170', './boot-compat.js?v=6.170', './firebase-init.js?v=6.170', './gms-json-core.js?v=6.170', './sync-core.js?v=6.170', './charge-core.js?v=6.170', './analysis-data.js?v=6.170', './list-analysis-core.js?v=6.170', './list-analysis-ui.js?v=6.170', './settings-store.js?v=6.170', './settings-editor.js?v=6.170', './settings-actions.js?v=6.170', './settings-editor.css?v=6.170', './app.js?v=6.170', './manifest.json', './icon-192.png', './icon-512.png'];
+ASSETS.push('./cashier-api.js?v=6.170','./cashier-state.js?v=6.170');
+ASSETS.push('./commercial-ui.css?v=6.170');
 
-ASSETS.push('./cast-drink-change.js?v=6.169', './cast-order-attendance.js?v=6.169', './auth.css?v=6.169', './access-control.js?v=6.169', './access-ui.js?v=6.169', './account-access-ui.js?v=6.169', './account-access.css?v=6.169');
+ASSETS.push('./cast-drink-change.js?v=6.170', './cast-order-attendance.js?v=6.170', './auth.css?v=6.170', './access-control.js?v=6.170', './access-ui.js?v=6.170', './account-access-ui.js?v=6.170', './account-access.css?v=6.170');
 
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(ASSETS)).catch(()=>{}));

@@ -208,10 +208,10 @@ test('the server close result meets OP rules and cannot be written directly by a
       'pos-dev/history/late': { ...root['pos-dev'].history.cash, id: 99, _rev: 1, _nodeWriteVersion: 616900, _nodeWriteNonce: 'new-receipt' },
       'pos-dev/_writeGate': { versionNum: 616900, nonce: 'new-receipt' }
     };
-    // Verify both writes work during the original day before replaying them
-    // after close, where a delayed client must not repopulate live data.
+    // Only a real checkout can create a receipt, even during an active day.
+    // A check-in remains possible until the OP closes for the day.
     await op.request('', 'PUT', root, true);
-    await cashier.request('', 'PATCH', lateReceipt);
+    await assert.rejects(cashier.request('', 'PATCH', lateReceipt), { code: 'PERMISSION_DENIED' });
     await cashier.request('pos-dev/sessions/t1', 'PUT', lateSession);
     const revision = {
       'pos-dev/history/cash/_nodeWriteNonce': 'renamed',
@@ -220,8 +220,8 @@ test('the server close result meets OP rules and cannot be written directly by a
       'pos-dev/_writeGate': { versionNum: 616900, nonce: 'renamed' }
     };
     await assert.rejects(cashier.request('', 'PATCH', { ...revision, 'pos-dev/history/cash/splits': [{method:'card',amount:30}] }),{code:'PERMISSION_DENIED'});
-    await cashier.request('', 'PATCH', { ...revision, 'pos-dev/history/cash/items': [{...root['pos-dev'].history.cash.items[0], castName:'改名'}] });
-    assert.equal(await cashier.request('pos-dev/history/cash/items/0/castName'),'改名');
+    await assert.rejects(cashier.request('', 'PATCH', { ...revision, 'pos-dev/history/cash/items': [{...root['pos-dev'].history.cash.items[0], castName:'改名'}] }), { code:'PERMISSION_DENIED' });
+    assert.equal(await cashier.request('pos-dev/history/cash/items/0/castName'),root['pos-dev'].history.cash.items[0].castName ?? null);
     await op.request('', 'PUT', root, true);
     close(root);
     const updates = { ['backup-dev/bizDays/' + id]: root['backup-dev'].bizDays[id] };
@@ -232,11 +232,16 @@ test('the server close result meets OP rules and cannot be written directly by a
       updates['pos-dev/' + key] = pos[key] ?? null;
     }
     await assert.rejects(op.request('', 'PATCH', updates), { code: 'PERMISSION_DENIED' });
+    await assert.rejects(op.request('', 'PATCH', { ...updates, 'backup-dev/latestNormalClose': { ...pos.bizDays[id], endedAt: now - 1 } }), { code: 'PERMISSION_DENIED' });
     updates['backup-dev/latestNormalClose']=pos.bizDays[id];
     await assert.rejects(cashier.request('', 'PATCH', updates), { code: 'PERMISSION_DENIED' });
     assert.equal(await op.request('pos-dev/activeBizDay'), id);
     await op.request('', 'PATCH', updates);
     assert.equal(await op.request('pos-dev/activeBizDay'), null);
+    assert.equal(await op.request('backup-dev/latestNormalClose/endedAt'), now);
+    await assert.rejects(op.request('backup-dev/latestNormalClose', 'DELETE'), { code: 'PERMISSION_DENIED' });
+    await assert.rejects(op.request('backup-dev/latestNormalClose/endedAt', 'PUT', now + 1), { code: 'PERMISSION_DENIED' });
+    await assert.rejects(cashier.request('backup-dev/latestNormalClose'), { code: 'PERMISSION_DENIED' });
     assert.equal(await op.request('backup-dev/bizDays/' + id + '/endedAt'), now);
     assert.equal(await op.request('pos-dev/bizDaySummaries/' + id + '/sales'), 14300);
     await assert.rejects(cashier.request('pos-dev/sessions/t1', 'PUT', lateSession), { code: 'PERMISSION_DENIED' });

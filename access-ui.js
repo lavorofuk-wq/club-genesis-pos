@@ -2,6 +2,8 @@
 function posBusinessView(view){return ["floor","list","shifts","history","tableDetail","assignHistory"].includes(view);}
 function posCashierPaused(){return window._posRole==="cashier"&&typeof S!=="undefined"&&!!S.cashierReEdit;}
 function posCanView(view){return !window._posAccessInvalidated&&!!window.PosAccess&&window.PosAccess.canView(window._posRole,view)&&(!posBusinessView(view)||(typeof S!=="undefined"&&!!S.activeBizDay&&!posCashierPaused()));}
+function posHostedDev(){return window.posFirebaseEnvironment?.mode==="hosted"||window.__posHostedDev!==undefined;}
+function posAdminStorageKey(){return posHostedDev()?"genesis_admin:club-genesis-pos-dev":"genesis_admin";}
 function posIsOp(){return !window._posAccessInvalidated&&window._posRole==="op";}
 function posCanStartBusiness(){return !window._posAccessInvalidated&&!posCashierPaused()&&!!window.PosAccess?.canStartBusiness(window._posRole);}
 function posDefaultView(){return S.activeBizDay?(posCanView("floor")?"floor":posCanView("list")?"list":"home"):"home";}
@@ -195,5 +197,6 @@ window.posClearPrivateState=function(){
   if(typeof at!=="undefined")at=null;
   if(typeof vw!=="undefined")vw="home";
   if(typeof clearAccountAccessState==="function")clearAccountAccessState();
-  try{sessionStorage.removeItem("genesis_admin");}catch(error){}
+  try{sessionStorage.removeItem(posAdminStorageKey());}catch(error){}
+  if(posHostedDev()&&typeof document!=="undefined")document.getElementById?.("dev-print-preview")?.remove();
 };

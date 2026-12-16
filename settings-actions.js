@@ -3,7 +3,9 @@ let settingsEditorInstance=null,settingsStoreInstance=null,settingsCommitBusy=fa
 function settingsStorageKey(){
   try{
     const uid=window.firebase?.auth?.().currentUser?.uid;
-    return uid?"genesis_settings_draft_v1:"+FB_ROOT+":"+uid:null;
+    const env=window.posFirebaseEnvironment;
+    const scope=env?.mode==="hosted"?env.projectId+":"+FB_ROOT:FB_ROOT;
+    return uid?"genesis_settings_draft_v1:"+scope+":"+uid:null;
   }catch(error){return null;}
 }
 function getSettingsEditor(){
