@@ -99,3 +99,31 @@
   .split-print-modal>.btn {width:100%;min-height:44px;margin-top:12px;}
   .split-print-modal>.btn:disabled {opacity:.45;cursor:not-allowed;}
 }
+@media screen {
+  .cashier-toolbar {flex-wrap:wrap;max-width:100%;}
+  .cashier-toolbar .btn {white-space:nowrap;}
+  #cashier-close-btn {padding:4px 10px;font-size:11px;white-space:nowrap;touch-action:manipulation;color:var(--gms-danger)!important;border-color:#d8a6a4!important;}
+  #cashier-close-btn:hover {background:#fff3f2!important;border-color:var(--gms-danger)!important;}
+  .cashier-sales {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));margin:0 0 16px;border:1px solid var(--gms-line);background:var(--gms-surface);}
+  .cashier-sales > div + div {border-left:1px solid var(--gms-line);}
+  .cashier-sales dt {text-align:center;background:var(--gms-surface-strong);color:var(--gms-muted);padding:8px;font-size:12px;font-weight:700;border-bottom:1px solid var(--gms-line);}
+  .cashier-sales dd {margin:0;text-align:right;font-size:clamp(15px,4.5vw,20px);font-weight:700;font-variant-numeric:tabular-nums;color:var(--gms-primary-dark);padding:14px 12px;overflow-wrap:anywhere;}
+  .cashier-export {margin-top:16px;padding-top:16px;border-top:1px solid var(--gms-line);display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;justify-content:space-between;font-size:13px;color:var(--gms-muted);}
+  #cashier-export-btn {padding:10px 18px;font-size:14px;color:var(--gms-primary)!important;border-color:var(--gms-primary)!important;}
+  .cashier-close {max-width:420px;}
+  .cashier-close h3 {font-size:18px;}
+  .cashier-close p,.cashier-warning {margin:12px 0;font-size:14px;line-height:1.7;}
+  .cashier-warning {color:var(--gms-danger);font-weight:700;}
+  .cashier-close-actions {display:flex;gap:10px;margin-top:20px;}
+  .cashier-close-actions .btn {flex:1;min-height:44px;font-size:14px;}
+  #cashier-close-confirm {flex:2;color:#fff!important;background:var(--gms-danger)!important;border-color:var(--gms-danger)!important;}
+  #cashier-close-confirm:not(:disabled):hover {background:#991b1b!important;}
+  @media(max-width:720px) {
+    .cashier-toolbar {gap:5px!important;}
+    .cashier-toolbar #clk {font-size:11px!important;margin-left:auto;}
+    .cashier-toolbar #sb {padding:3px 4px!important;}
+    .cashier-sales ~ .hist-card .hist-header {align-items:stretch;flex-direction:column;gap:10px;overflow-wrap:anywhere;}
+    .cashier-sales ~ .hist-card .hist-header > div:last-child {flex-wrap:wrap;}
+    .cashier-sales ~ .hist-card .hist-header > div:last-child > span:last-child {margin-left:auto;}
+  }
+}

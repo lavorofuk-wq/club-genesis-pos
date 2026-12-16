@@ -139,9 +139,19 @@
       await ensureFirebaseSdk();
       await domReady();
       setLoading("ログイン状態を確認中...","認証情報を安全に確認しています");
-      if(!firebase.apps.length)firebase.initializeApp(cfg);
+      const demo=window.__posDemo===true;
+      if(demo && window.location.origin!=="http://127.0.0.1:4189")throw new Error("Invalid demo origin");
+      if(!firebase.apps.length)firebase.initializeApp(demo?{
+        projectId:"demo-genesis-pos",apiKey:"demo",authDomain:"demo-genesis-pos.firebaseapp.com",
+        databaseURL:"https://demo-genesis-pos-default-rtdb.firebaseio.com"
+      }:cfg);
       const auth=firebase.auth();
       const db=firebase.database();
+      if(demo){
+        if(firebase.app().options.projectId!=="demo-genesis-pos")throw new Error("Demo project required");
+        auth.useEmulator("http://127.0.0.1:9099",{disableWarnings:true});
+        db.useEmulator("127.0.0.1",9017);
+      }
       if(!window.PosAccess)throw new Error("Access policy is unavailable");
       await auth.setPersistence(firebase.auth.Auth.Persistence.SESSION);
       bindLogin(auth);

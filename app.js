@@ -4,7 +4,7 @@ const DM={castCustomItems:[],normalSets:[],sets:[{id:"s1",label:"セット料金
 const DT=[{id:"t1",label:"テーブル 1",vip:false},{id:"t2",label:"テーブル 2",vip:false},{id:"t3",label:"テーブル 3",vip:false},{id:"t4",label:"テーブル 4",vip:false},{id:"t5",label:"テーブル 5",vip:false},{id:"t6",label:"テーブル 6",vip:false},{id:"t7",label:"テーブル 7",vip:false},{id:"t8",label:"テーブル 8",vip:false},{id:"va",label:"VIP-A",vip:true},{id:"vb",label:"VIP-B",vip:true}];
 
 // ===== STATE =====
-const APP_VERSION="6.168";
+const APP_VERSION="6.169";
 const GMS_JSON=window.GmsJsonCore;
 const POS_SYNC=window.PosSyncCore;
 const CAST_ORDER_ATTENDANCE=window.PosCastOrderAttendance;
@@ -587,6 +587,14 @@ function applyPosCoreValue(db,path,value){
 function subscribePosCoreData(db){
   const paths=POS_CORE_SYNC_PATHS.filter(path=>!window.PosAccess||window.PosAccess.canReadPath(window._posRole,path));
   initialPosSyncPending=new Set([...paths,"$activeBizDayRecord"]);
+  if(window._posRole==="cashier"&&window.posCashierApi?.isolated?.()){
+    const live=new Set(["activeBizDay","history","assignments","shifts","sessions","tablePreparations"]);
+    window.posCashierApi.monitor(db,paths.filter(key=>live.has(key)));
+    for(const key of live){
+      const index=paths.indexOf(key);
+      if(index>=0)paths.splice(index,1);
+    }
+  }
   paths.forEach(path=>{
     db.ref(FB_ROOT+"/"+path).on("value",snap=>applyPosCoreValue(db,path,snap.val()),()=>{
       if(path==="appVersion")window._posVersionCheckFailed=true;
@@ -720,12 +728,15 @@ const gmsDayLoadPromises={};
 async function ensureGmsDayLoaded(dayId,force=false){
   const id=String(dayId||"");
   if(!id||!window._db)return false;
+  if(window.PosAccess&&!posIsOp())throw new Error("GMS_ACCESS_DENIED");
+  const requester=window._posUid;
   if(!force&&Object.prototype.hasOwnProperty.call(S.gmsExportMeta||{},id)&&Object.prototype.hasOwnProperty.call(S.gmsTargetCorrections||{},id))return true;
   if(gmsDayLoadPromises[id])return gmsDayLoadPromises[id];
   gmsDayLoadPromises[id]=Promise.all([
     window._db.ref(FB_ROOT+"/gmsExportMeta/"+id).once("value"),
     window._db.ref(FB_ROOT+"/gmsTargetCorrections/"+id).once("value")
   ]).then(([metaSnap,targetSnap])=>{
+    if(window.PosAccess&&(!posIsOp()||requester!==window._posUid))throw new Error("GMS_ACCESS_DENIED");
     S.gmsExportMeta={...(S.gmsExportMeta||{}),[id]:metaSnap.val()||null};
     S.gmsTargetCorrections={...(S.gmsTargetCorrections||{}),[id]:targetSnap.val()||{}};
     return true;
@@ -1349,7 +1360,17 @@ async function guardedScopedCommit(root,updates,options={}){
     operation.counters[collection][id]={rev,nextRev:changed.has(path)?rev+1:rev};
   });
   prepared[FB_ROOT+"/_scopedOperation"]=operation;
-  try{await window._db.ref("/").update(withWriteGate(prepared));}
+  const writeSet={...prepared};
+  // The cashier may propagate a cast rename to item names. Payment fields
+  // on existing invoices are saved exclusively by the isolated endpoint.
+  if(prepared[FB_ROOT+"/_settingsRevisions/castRoster"]&&window._posRole==="cashier"&&window.posCashierApi?.isolated?.()){
+    for(const path of Object.keys(prepared)){
+      if(!path.startsWith(FB_ROOT+"/history/"))continue;
+      delete writeSet[path];
+      for(const key of ["items","_rev","_nodeWriteNonce","_nodeWriteVersion"])writeSet[path+"/"+key]=prepared[path][key];
+    }
+  }
+  try{await window._db.ref("/").update(withWriteGate(writeSet));}
   catch(error){
     if(isFirebasePermissionDenied(error))throw Object.assign(new Error("scoped conflict"),{userMessage:"対象データが他端末で変更されたか、保存ルールが更新されています。最新状態を確認してから再実行してください。"});
     throw error;
@@ -1525,6 +1546,9 @@ async function guardedAtomicBizDayUpdate(type,dayId,expectedActiveBizDay,nextAct
     values["_settingsWriteMeta/castRoster"]={revision:rosterRevision,version:_verNum(APP_VERSION),nonce:operation.nonce,updatedAt:Date.now()};
   }
   const updates={...extraUpdates,[FB_ROOT+"/_bizDayOperation"]:operation};
+  if(type==="end"&&posIsOp()&&!expectedDay?.isReEdit&&window.posCashierApi?.isolated?.()){
+    updates[BACKUP_ROOT+"/latestNormalClose"]=values[path];
+  }
   Object.entries(values||{}).forEach(([path,value])=>{updates[FB_ROOT+"/"+path]=value;});
   updates[FB_ROOT+"/"+counterPath]=revision;
   await guardedUpdate(updates);
@@ -2972,6 +2996,7 @@ function updateNav(){
   if(nav)nav.style.display="flex"; // 常時表示
   const opsBtn=document.getElementById("ops-btn");
   if(opsBtn)opsBtn.style.display=inBiz&&posCanView("floor")?"":"none";
+  refreshCashierActions();
   [["nf","floor"],["nli","list"],["nsh","shifts"],["nh","history"],["nan","analysis"],["ns","settings"],["nm","admin"]].forEach(([id,v])=>{
 const el=document.getElementById(id);if(!el)return;
 if(!posCanView(v)){el.style.display="none";return;}
@@ -3028,6 +3053,7 @@ console.error("render error:",vw,e);
 m.innerHTML='<div style="padding:20px;color:#ff6b6b;font-size:13px;">表示エラー: '+e.message+'<br><button class="btn" onclick="sv(\'home\')" style="margin-top:12px;padding:8px 16px;background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.1);color:#888;border-radius:4px;">ホームへ戻る</button></div>';
   }
   syncLegacyFloorCardSizes();
+  if(md==="cashierClose")rModal();
   if(!md)document.getElementById("md").innerHTML="";
 }
 let _renderPending=false;
@@ -4088,6 +4114,10 @@ function gmsStableId(prefix,parts){
   return GMS_JSON.stableId(prefix,parts);
 }
 function gmsRosterSnapshot(capturedAt,day,businessDate,hist,nameMap){
+  // 名簿0件の営業日でも、RTDBが空配列を省略した後に完全性とチェックサムを維持する。
+  if(day?.rosterSnapshot?.complete===true&&day.rosterSnapshot.casts==null&&gmsIsolated()){
+    return GMS_JSON.createRosterSnapshot([],day.rosterSnapshot.capturedAt||capturedAt,true);
+  }
   if(day?.rosterSnapshot&&Array.isArray(day.rosterSnapshot.casts)){
     return GMS_JSON.createRosterSnapshot(
       day.rosterSnapshot.casts.map(row=>{
@@ -4117,21 +4147,44 @@ function gmsLifecycleEvents(businessDate,day,nameMap){
     return{eventId,eventType,eventAt,castId,castName:String(row.castName||row.name||""),castType:row.castType,isTrial:row.isTrial,entryDate:String(row.entryDate||row.trialBizDay||businessDate),internalNo:Number(row.internalNo)||0};
   }).sort((a,b)=>a.eventAt.localeCompare(b.eventAt)||a.eventId.localeCompare(b.eventId));
 }
-function gmsLocalMeta(){try{return JSON.parse(localStorage.getItem("genesis_gms_export_meta_v3")||"{}")||{};}catch(e){return{};}}
-function gmsPutLocalMeta(meta){try{localStorage.setItem("genesis_gms_export_meta_v3",JSON.stringify(meta||{}));return true;}catch(e){return false;}}
+function gmsLocalMeta(){
+  if(!gmsCanManageSubmissions()||gmsIsolated())return{};
+  try{return JSON.parse(localStorage.getItem("genesis_gms_export_meta_v3")||"{}")||{};}catch(e){return{};}
+}
+function gmsPutLocalMeta(meta){
+  if(!gmsCanManageSubmissions()||gmsIsolated())return false;
+  try{localStorage.setItem("genesis_gms_export_meta_v3",JSON.stringify(meta||{}));return true;}catch(e){return false;}
+}
 function gmsMetaTime(meta){const value=Date.parse(meta?.updatedAt||meta?.generatedAt||"");return Number.isNaN(value)?0:value;}
 function gmsGetExportMeta(date){
-  const local=gmsLocalMeta()[date]||null;
+  if(!gmsCanManageSubmissions())return{};
   const remote=(S.gmsExportMeta||{})[date]||null;
+  // 隔離devでは、OPとキャッシャーが同じ提出履歴を使う。共有端末の保存領域には残さない。
+  if(gmsIsolated()){
+    if(remote?.payloadJson){
+      try{
+        const payload=JSON.parse(remote.payloadJson);
+        if(payload.businessDate===date&&payload.submissionId===remote.submissionId&&payload.checksum===remote.checksum&&!GMS_JSON.validatePayload(payload).length){
+          return{...remote,payload};
+        }
+      }catch(error){}
+    }
+    return remote||{};
+  }
+  const local=gmsLocalMeta()[date]||null;
   if(!local)return remote||{};
   if(!remote)return local;
   return gmsMetaTime(local)>gmsMetaTime(remote)?local:remote;
 }
 async function gmsSaveExportMeta(date,meta){
-  const local={...gmsLocalMeta(),[date]:meta};
-  const localSaved=gmsPutLocalMeta(local);
+  if(!gmsCanManageSubmissions())throw new Error("GMS_ACCESS_DENIED");
+  const isolated=gmsIsolated(),requester=window._posUid;
+  // RTDBで省略される空配列・nullを含む提出済みファイルの再出力用。
+  if(isolated)meta={...meta,payloadJson:JSON.stringify(meta.payload),expectedSubmission:String(S.gmsExportMeta?.[date]?.submissionId||"")};
+  const localSaved=!isolated&&gmsPutLocalMeta({...gmsLocalMeta(),[date]:meta});
   if(!window._db)throw new Error(localSaved?"POS Firebaseに接続できません。共有提出履歴を保存できないため出力を中止しました。":"提出履歴を保存できません。");
   await guardedSet("gmsExportMeta/"+date,meta,{silent:true});
+  if(!gmsCanManageSubmissions()||requester!==window._posUid)throw new Error("GMS_ACCESS_DENIED");
   S.gmsExportMeta={...(S.gmsExportMeta||{}),[date]:meta};
   return{localSaved,remoteSaved:true};
 }
@@ -4182,6 +4235,8 @@ function gmsClosingPayload(dayId,opts={}){
   payload._gmsMeta=prepared.meta;
   return payload;
 }
+function gmsCanManageSubmissions(){return typeof window==="undefined"||posIsOp();}
+function gmsIsolated(){return typeof window!=="undefined"&&window.posCashierApi?.isolated?.()===true;}
 function gmsDownloadPayload(payload){
   const blob=new Blob([JSON.stringify(payload,null,2)],{type:"application/json;charset=utf-8"});
   const url=URL.createObjectURL(blob);
@@ -4193,8 +4248,10 @@ function gmsDownloadPayload(payload){
   alert("GMS取込JSONを出力しました。\n営業日: "+payload.businessDate+"\nsubmissionId: "+payload.submissionId+"\ngeneratedAt: "+payload.generatedAt+"\nchecksum: "+payload.checksum);
 }
 async function redownloadGmsClosingJSON(dayId){
+  if(!gmsCanManageSubmissions())return posDenyAccess();
   const day=S.bizDays[dayId];if(!day){alert("出力対象の営業日が見つかりません");return;}
-  try{await ensureGmsDayLoaded(day.date||dayId);}catch(error){alert("GMS提出履歴を取得できませんでした。接続状態を確認してください。");return;}
+  try{await ensureGmsDayLoaded(day.date||dayId,gmsIsolated());}catch(error){alert("GMS提出履歴を取得できませんでした。接続状態を確認してください。");return;}
+  if(!gmsCanManageSubmissions())return posDenyAccess();
   const prev=gmsGetExportMeta(day.date||dayId)||{};
   if(prev.schemaVersion!==3||!prev.payload||!prev.submissionId){return exportGmsClosingJSON(dayId,false);}
   const payload=JSON.parse(JSON.stringify(prev.payload));
@@ -4214,9 +4271,11 @@ function rebuildUnsubmittedGmsClosingJSON(dayId){
   return exportGmsClosingJSON(dayId,false,{rebuildUnsubmitted:true});
 }
 async function exportGmsClosingJSON(dayId,correction,options={}){
+  if(!gmsCanManageSubmissions())return posDenyAccess();
   const day=S.bizDays[dayId];
   if(!day){alert("出力対象の営業日が見つかりません");return;}
-  try{await ensureGmsDayLoaded(day.date||dayId);}catch(error){alert("GMS提出履歴を取得できませんでした。接続状態を確認してください。");return;}
+  try{await ensureGmsDayLoaded(day.date||dayId,gmsIsolated());}catch(error){alert("GMS提出履歴を取得できませんでした。接続状態を確認してください。");return;}
+  if(!gmsCanManageSubmissions())return posDenyAccess();
   const rebuildUnsubmitted=options.rebuildUnsubmitted===true;
   const payload=gmsClosingPayload(dayId,{correction,rebuildUnsubmitted});
   if(!payload){alert("\u51fa\u529b\u5bfe\u8c61\u306e\u55b6\u696d\u65e5\u304c\u898b\u3064\u304b\u308a\u307e\u305b\u3093");return;}
@@ -5285,6 +5344,7 @@ function includedConsumptionTax(total){
 
 // ===== HISTORY / SETTINGS は省略なし =====
 function rHist(){
+  if(!posIsOp()&&!posCanView("history"))return "";
   let html='<div style="max-width:720px;margin:0 auto;">';
   html+='<h2 style="font-family:Cormorant Garamond,serif;font-size:22px;color:#d4a017;margin-bottom:16px;">会計履歴</h2>';
   // 現状サマリー（現在の営業日のデータ）
@@ -5332,7 +5392,7 @@ function rHist(){
   html+='</div>';
   html+='</div>';
 
-  }
+  }else html+=cashierSalesHtml();
   // ===== 会計履歴（開いている営業日のみ）=====
   const todayHist=[...(S.history||[])].sort((a,b)=>b.startTime-a.startTime);
   if(posIsOp()&&todayHist.length>0){
@@ -5561,7 +5621,16 @@ function spRemove(idx){
 }
 
 // ===== 履歴支払変更 =====
-function editHistPay(id){if(!posRequireView("history"))return;editPayHid=id;md="editpay";rModal();}
+function editHistPay(id){
+  if(!posRequireView("history"))return;
+  cashierPaymentContext=null;
+  if(requiresCashierPaymentCheck()){
+    const invoice=S.history.find(h=>h.id===id);
+    if(!invoice||!cashierFeatureAvailable())return posDenyAccess();
+    cashierPaymentContext={...cashierContext(),invoice:cloneData(invoice)};
+  }
+  editPayHid=id;md="editpay";rModal();
+}
 function epToggleMethod(btn,method){
   const row=btn.closest(".editpay-row");row.dataset.method=method;
   row.querySelectorAll(".ep-method-btn").forEach(b=>{
@@ -5589,7 +5658,14 @@ function epAddRow(){
 async function guardedHistoryRecordUpdate(expected,desired,expectedActiveBizDay=S.activeBizDay){
   if(!posCanView("history")||!expectedActiveBizDay||S.activeBizDay!==expectedActiveBizDay)throw Object.assign(new Error("HISTORY_BUSINESS_ACCESS_DENIED"),{userMessage:"営業状態が変更されています。データ画面を開き直してください。"});
   if(desired==null&&!posIsOp())throw Object.assign(new Error("HISTORY_OPERATION_ACCESS_DENIED"),{code:"HISTORY_OPERATION_ACCESS_DENIED",userMessage:"会計履歴の削除はOPアカウントで操作してください。"});
+  const paymentActor=requiresCashierPaymentCheck()?cashierContext():null;
+  if(paymentActor&&(!cashierFeatureAvailable()||desired.total!==expected.total||cashierPaymentError(desired))){
+    throw Object.assign(new Error("INVALID_PAYMENT"),{userMessage:"支払内訳と会計金額を確認してください。"});
+  }
   requireScopedAtomic();
+  if(paymentActor&&window.posCashierApi?.isolated?.()){
+    return window.posCashierApi.payment(expected,desired.splits);
+  }
   const matches={};
   await Promise.all(castIdQueryValues(expected.id).map(async value=>{
     const snap=await window._db.ref(FB_ROOT+"/history").orderByChild("id").equalTo(value).get();
@@ -5598,9 +5674,10 @@ async function guardedHistoryRecordUpdate(expected,desired,expectedActiveBizDay=
   const entries=Object.entries(matches);
   if(entries.length!==1)throw Object.assign(new Error("history changed"),{userMessage:"会計履歴が変更されています。最新状態を読み込み直してください。"});
   const [key]=entries[0],path="history/"+key;
-  const result=await guardedCheckedNodeUpdate({[FB_ROOT+"/"+path]:desired},null,{expectedActiveBizDay,expectedRecords:{[path]:expected}});
+  const recheck=paymentActor?()=>({ok:cashierContextMatches(paymentActor),message:"営業状態かログイン状態が変更されました。"}):null;
+  const result=await guardedCheckedNodeUpdate({[FB_ROOT+"/"+path]:desired},recheck,{expectedActiveBizDay,expectedRecords:{[path]:expected}});
   const saved=result.history?.[key];
-  if(S.activeBizDay===expectedActiveBizDay){
+  if(S.activeBizDay===expectedActiveBizDay&&(!paymentActor||cashierContextMatches(paymentActor))){
     S.history=S.history.filter(h=>String(h.id)!==String(expected.id));
     if(saved)S.history=[saved,...S.history].sort((a,b)=>b.startTime-a.startTime);
   }
@@ -5720,17 +5797,34 @@ async function saveHistPay(){
   if(!posRequireView("history"))return;
   const expectedActiveBizDay=S.activeBizDay;
   const h=S.history.find(x=>x.id===editPayHid);if(!h)return;
-  const splits=[];
-  document.querySelectorAll(".editpay-row").forEach(row=>{
-const method=row.dataset.method||"cash";
-const amount=parseInt(row.querySelector(".editpay-amt")?.value||"0")||0;
-if(amount>0)splits.push({method,amount});
+  const validate=requiresCashierPaymentCheck(),context=cashierPaymentContext;
+  if((validate||context)&&(md!=="editpay"||!cashierContextMatches(context)||!sameFirebaseValue(context.invoice,h))){
+    alert("会計履歴かログイン状態が変更されました。支払変更を開き直してください。");
+    return;
+  }
+  const entries=Array.from(document.querySelectorAll(".editpay-row"),row=>{
+    const value=row.querySelector(".editpay-amt")?.value;
+    if(validate)return {method:row.dataset.method,amount:value?.trim()?Number(value):NaN};
+    return {method:row.dataset.method||"cash",amount:parseInt(value||"0")||0};
   });
+  if(validate){
+    const error=checkoutPaymentError(h.total,entries);
+    if(error){alert(error);return;}
+  }
+  const splits=entries.filter(sp=>sp.amount>0);
+  if(validate&&h.total===0)splits.push(entries[0]);
   if(splits.length===0)return;
   const desired={...cloneData(h),splits,payMethod:splits[0].method};delete desired.receiptIssued;
   return withDataOperation("history:"+h.id,async()=>{
-    try{await guardedHistoryRecordUpdate(cloneData(h),desired,expectedActiveBizDay);if(S.activeBizDay!==expectedActiveBizDay)return;sbs(true,"同期済み ✓");editPayHid=null;closeM();render();}
-    catch(error){sbs(false,"保存エラー");alert(error.userMessage||"支払方法を保存できませんでした。入力内容を確認して再実行してください。");}
+    try{
+      await guardedHistoryRecordUpdate(cloneData(h),desired,expectedActiveBizDay);
+      if(S.activeBizDay!==expectedActiveBizDay||(validate&&(context!==cashierPaymentContext||!cashierContextMatches(context)||md!=="editpay")))return;
+      sbs(true,"同期済み ✓");editPayHid=null;closeM();render();
+    }
+    catch(error){
+      if(validate&&(context!==cashierPaymentContext||!cashierContextMatches(context)||md!=="editpay"))return;
+      sbs(false,"保存エラー");alert(error.userMessage||"支払方法を保存できませんでした。入力内容を確認して再実行してください。");
+    }
   });
 }
 
@@ -6424,7 +6518,14 @@ function ata(){if(tableDeleteBusy||!ntl.trim())return;if(S.tables.length>=MAX_TA
 
 // ===== MODAL =====
 function om(name){if(!posCanOpenModal(name)){posDenyAccess();return;}if(typeof settingsSaving==="function"&&settingsSaving())return;if(tableChangeBusy||entryTimeBusy||chargeSaveBusy)return;if(name==="add-set"){chargeSessionIdentity=cloneData(S.sessions[at]);window._addSetN=1;}if(name==="cd"||name==="banai"){offDutyCastSelection=false;if(name==="cd"){cds=0;cdc=null;}}if(name==="endBizDay")endBizDayAttendanceIssues=null;md=name;rModal();}
-function closeM(){if(checkoutBusy&&md==="co2")return;if(md==="settingsEditor"){settingsClose();return;}if(typeof settingsSaving==="function"&&settingsSaving())return;if(tableChangeBusy||entryTimeBusy||chargeSaveBusy||tablePreparationBusy)return;md=null;splitPrintState=null;castDrinkChangeState=null;setPriceState=null;extensionGuests=null;chargeSessionIdentity=null;document.getElementById("md").innerHTML="";}
+function closeM(){if(checkoutBusy&&md==="co2")return;
+  if(md==="settingsEditor"){settingsClose();return;}
+  if(typeof settingsSaving==="function"&&settingsSaving())return;
+  if(tableChangeBusy||entryTimeBusy||chargeSaveBusy||tablePreparationBusy)return;
+  if(md==="cashierClose")cashierCloseContext=null;
+  if(md==="editpay")cashierPaymentContext=null;
+  md=null;splitPrintState=null;castDrinkChangeState=null;setPriceState=null;extensionGuests=null;chargeSessionIdentity=null;document.getElementById("md").innerHTML="";
+}
 
 // ===== SPLIT BILL PRINT =====
 function splitBillPlan(total,people){
@@ -7722,6 +7823,7 @@ function rModal(){
   if(md==="shift"&&(!posRequireAttendanceBusinessDay(shiftMd.bizDayId))){md=null;c.innerHTML="";return;}
   if(!posCanOpenModal(md)){md=null;c.innerHTML="";posDenyAccess();return;}
   if(!md){c.innerHTML="";return;}
+  if(md==="cashierClose"){c.innerHTML=cashierCloseHtml();return;}
   if(md==="settingsEditor"){const editor=getSettingsEditor();c.innerHTML=editor.renderModal();editor.mountModal?.();return;}
   if(md==="tablePreparation"){c.innerHTML=tablePreparationModalHtml();return;}
   if(chargeSaveBusy){c.innerHTML='<div class="mo"><div class="mb" role="status" aria-live="polite" style="max-width:400px;text-align:center;padding:36px 20px;"><span class="tc-save-spinner" aria-hidden="true"></span><div style="margin-top:16px;">明細を保存・同期中...</div></div></div>';return;}
@@ -9851,7 +9953,7 @@ setInterval(tickTimers,1000);
 
 
 // ===== PWA =====
-if("serviceWorker"in navigator){navigator.serviceWorker.register("./sw.js").catch(()=>{});}
+if(!window.__posDemo&&"serviceWorker"in navigator){navigator.serviceWorker.register("./sw.js").catch(()=>{});}
 
 // ピンチズーム禁止（viewport の user-scalable=no を JS で代替）
 document.addEventListener('gesturestart', e=>e.preventDefault(), {passive:false});

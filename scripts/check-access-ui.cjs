@@ -243,6 +243,72 @@ async function checkAttendanceLifecycle(page,role,size){
   }
   await page.evaluate(()=>{sv('home');render();});
 }
+async function checkCashierActions(page,role,size){
+  await fixture(page,role);
+  await page.evaluate(()=>{
+    window.__qaCashier={calls:[],downloads:[]};
+    window.posCashierApi={available:()=>true,isolated:()=>true,
+      close:async(...args)=>{
+        window.__qaCashier.calls.push(['close',...args]);
+        const old=S.activeBizDay;
+        S.activeBizDay=null;S.history=[];invalidateBusinessDayDialogs(old,null);render();
+        return true;
+      },
+      exportLatest:async(...args)=>{
+        window.__qaCashier.calls.push(['export',...args]);
+        return {submissionId:'qa-latest'};
+      }};
+    // Payload validation itself is covered by the server and cashier UI tests.
+    validateGmsClosingPayload=()=>[];
+    gmsDownloadPayload=payload=>window.__qaCashier.downloads.push(payload.submissionId);
+    render();
+  });
+  const closeButton=page.locator('#cashier-close-btn'),exportButton=page.locator('#cashier-export-btn');
+  if(role!=='cashier'){
+    assert.equal(await closeButton.isVisible(),false);assert.equal(await exportButton.count(),0);
+    await page.evaluate(async()=>{openCashierClose();await confirmCashierClose();await exportCashierLatest();});
+    assert.deepEqual(await page.evaluate(()=>window.__qaCashier.calls),[]);return;
+  }
+  assert.equal(await page.locator('#ops-btn + #cashier-close-btn:visible').count(),1);
+  assert.equal(await exportButton.isVisible(),true);
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+1),false);
+  await page.screenshot({path:path.join(output,size+'-cashier-actions.png'),fullPage:true});
+  await page.locator('#nh').click();
+  assert.deepEqual(await page.locator('.cashier-sales dt').allTextContents(),['現金売上','カード売上']);
+  assert.deepEqual(await page.locator('.cashier-sales dd').allTextContents(),['¥9,876,543','¥0']);
+  await page.evaluate(()=>{
+    S.history[0].splits=[{method:'cash',amount:876543},{method:'card',amount:9000000}];render();
+  });
+  assert.deepEqual(await page.locator('.cashier-sales dd').allTextContents(),['¥876,543','¥9,000,000']);
+  assert.equal(await page.locator('.data-current-summary,.history-totals,[data-rhid],[data-dhid]').count(),0);
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+1),false);
+  await page.screenshot({path:path.join(output,size+'-cashier-totals.png'),fullPage:true});
+  await page.locator('.hist-header').click();await page.locator('[data-ehid]').click();
+  await page.locator('.editpay-amt').first().fill('1');
+  const rejected=page.waitForEvent('dialog').then(async dialog=>{const text=dialog.message();await dialog.accept();return text;});
+  await page.locator('#md [onclick="saveHistPay()"]').click();
+  assert.match(await rejected,/一致していません/);
+  assert.equal(await page.evaluate(()=>md),'editpay');
+  await page.locator('#md [onclick="closeM()"]').filter({hasText:'キャンセル'}).last().click();
+  await closeButton.click();
+  const confirm=page.locator('#cashier-close-confirm');
+  assert.equal(await confirm.isDisabled(),true);
+  assert.match(await page.locator('#md').innerText(),/未会計.*\n.*未退勤/s);
+  await page.screenshot({path:path.join(output,size+'-cashier-blocked.png'),fullPage:true});
+  await page.evaluate(async()=>{await confirmCashierClose();S.sessions={};S.shifts.sh1.clockOut=Date.now();render();});
+  assert.equal(await confirm.isEnabled(),true);await confirm.click();
+  assert.equal(await closeButton.isVisible(),false);assert.equal(await page.locator('.cashier-sales').count(),0);
+  assert.equal(await page.locator('#nh').isVisible(),false);
+  await exportButton.click();
+  await page.evaluate(()=>{S.activeBizDay='2026-10-03';render();});
+  await exportButton.click();
+  assert.deepEqual(await page.evaluate(()=>window.__qaCashier),{calls:[['close'],['export'],['export']],downloads:['qa-latest','qa-latest']});
+  await page.evaluate(()=>{S.cashierReEdit=true;S.cashierMode='reopen';sv('history');render();});
+  assert.equal(await closeButton.isVisible(),false);assert.equal(await exportButton.count(),0);
+  assert.equal(await page.locator('#nh').isVisible(),false);
+  assert.match(await page.locator('#m').innerText(),/OPが過去の営業日を編集中/);
+  assert.doesNotMatch(await page.locator('#m').innerText(),/2026-10-03/);
+}
 async function main(){
   fs.mkdirSync(output,{recursive:true});
   const server=http.createServer((req,res)=>{
@@ -352,6 +418,7 @@ async function main(){
       await checkAttendanceLifecycle(page,role,size);
       assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+1),false,size+' '+role+' fits horizontal viewport');
       const contentOverflow=await page.locator('#m').evaluate(node=>node.scrollWidth>node.clientWidth+1);assert.equal(contentOverflow,false,'main content fits viewport');
+      await checkCashierActions(page,role,size);
       assert.deepEqual(errors,[],size+' '+role+' no browser errors');
       console.log(size+' '+role+': navigation, data tab actions, direct view/modal guards, account permissions, closed attendance/data, remote day transitions and layout passed');
       await context.close();
