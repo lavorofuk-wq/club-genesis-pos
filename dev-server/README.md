@@ -12,7 +12,18 @@ Node.js 22、Java 21、Firebase CLI を使います。POS の dev チェック�
 - キャッシャーの支払修正・営業終了・JSON 出力は同一オリジンの `/api/cashier` が処理します。認証トークンの署名・失効と DB の役割を確認し、権限・営業状態・バックアップ・提出履歴を含めた更新前の ETag が一致する場合だけ保存します。他端末の更新を検出したら最新状態を確認してください。
 - API は Vercel OIDC から Google Cloud の Workload Identity 連携を通じて、dev 専用サービスアカウントの短期トークンを取得します。鍵ファイルや共通の環境変数は使いません。認証先は `dev-server/hosted-auth.cjs` で固定しています。
 - Firebase Admin が依存する `jwks-rsa` は ES モジュールの `jose` を `require()` するため、dev の `vercel.json` で関数の `NODE_OPTIONS` に `--experimental-require-module` を指定しています。ビルド後は未認証の API が 401 を返すことも確認します。
-- デプロイを切り替えるときは、Vercel のプロジェクト・チーム・Preview・dev ブランチ・コミットと公開 URL の一致を検証し、専用プロバイダ `pos-vercel/preview-dev` の条件を新しいデプロイ ID だけに更新します。未許可のデプロイでは API は処理を停止します。古いデプロイに発行済みの短期トークンは最大15分残ります。
+
+### dev への push 後
+
+1. GitHub Actions の「Authorize POS dev preview」が、dev の最新コミットに対する Vercel 公式ボットの成功記録と Preview デプロイの成功を待ちます。連続した push は直列で処理し、既に最新でなくなったコミットは切り替えません。
+2. 固定 URL と個別 URL で Vercel 認証が有効なことを確認します。専用の GitHub OIDC プロバイダ `pos-github-dev/actions-dev` は、リポジトリ・所有者の ID、dev への push、対象ワークフローと GitHub ホストランナーを照合します。長期の認証情報や POS のログイン情報を GitHub に保存する必要はありません。
+3. `dev-server/preview-trust.cjs` が dev 専用プールの `pos-vercel/preview-dev` の設定を検査して、許可するデプロイ ID だけを更新します。更新後は ID とコミット、URL の保護を再確認します。自動処理はログイン後の営業データを操作しません。
+
+ワークフローの成功を確認してから公開devを開いてください。Vercel の更新直後は認証条件が反映されるまで、支払修正・営業終了・JSON 出力が一時的に使えない場合があります。旧デプロイに発行済みの短期トークンは最長15分残ります。
+
+デプロイ失敗や設定不一致があると処理は停止します。GitHub Actions の実行ログを確認し、一時的な失敗なら対象が dev の最新コミットであることを確認して同じジョブを再実行してください。Vercel 上での手動再デプロイだけではワークフローは起動しません。新たな dev への push が通常の更新経路です。公開用の URL、プロジェクト名、チーム、GitHub の所有者やワークフロー名を変えるときは照合条件の見直しも必要です。
+
+自動化の権限は dev 用 Vercel 認証プールのプロバイダの参照・更新に限定しています。dev への書き込み権限を持つ人は、このワークフローや認証条件を変更できるため、信頼できる開発者に限定してください。
 
 ## ローカルデモの起動
 

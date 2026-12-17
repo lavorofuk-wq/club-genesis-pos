@@ -1,0 +1,35 @@
+name: Authorize POS dev preview
+
+on:
+  push:
+    branches: [dev]
+
+# Older, unfinished Google updates must settle before a newer run takes over.
+concurrency:
+  group: pos-dev-preview-trust
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  authorize:
+    if: github.repository == 'lavorofuk-wq/club-genesis-pos' && github.ref == 'refs/heads/dev' && github.event.deleted == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      statuses: read
+      deployments: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/authorize-dev-preview.cjs
+            dev-server/preview-trust.cjs
+          sparse-checkout-cone-mode: false
+      - name: Verify the current Vercel Preview and update only dev trust
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/authorize-dev-preview.cjs
