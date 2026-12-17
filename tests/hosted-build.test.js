@@ -4,12 +4,26 @@ const assert = require('node:assert/strict');
 const { previewAssets } = require('../scripts/build-preview.cjs');
 const { previewCredential, getApp } = require('../dev-server/hosted-auth.cjs');
 const { getAuth } = require('firebase-admin/auth');
+const { execFileSync } = require('node:child_process');
 const config = require('../hosted-config.json');
 const valid = {
   VERCEL_ENV: 'preview', VERCEL_GIT_COMMIT_REF: 'dev',
   VERCEL_PROJECT_ID: 'prj_7Okl8cp8tOAZyB9nCJwKVv0oOKbA', VERCEL_DEPLOYMENT_ID: 'dpl_Test',
   VERCEL_BRANCH_URL: 'pos-git-dev-example.vercel.app', VERCEL_URL: 'pos-test-example.vercel.app'
 };
+
+test('the Vercel runtime loads the Firebase Admin dependency on ESM-only jose', () => {
+  // Vercel disables require(ESM) unless the function runtime explicitly opts in.
+  const { env } = require('../vercel.json');
+  const output = execFileSync(process.execPath, ['-e',
+    "process.stdout.write(typeof require('./api/cashier.js'))"
+  ], {
+    cwd: require('node:path').resolve(__dirname, '..'),
+    env: { ...process.env, NODE_OPTIONS: env?.NODE_OPTIONS || '--no-experimental-require-module' },
+    encoding: 'utf8'
+  });
+  assert.equal(output, 'function');
+});
 
 test('dev preview build refuses production, missing metadata and a foreign branch', () => {
   for (const patch of [{VERCEL_ENV:'production'}, {VERCEL_ENV:undefined}, {VERCEL_GIT_COMMIT_REF:'main'},

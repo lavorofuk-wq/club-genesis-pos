@@ -11,6 +11,7 @@ Node.js 22、Java 21、Firebase CLI を使います。POS の dev チェック�
 - 専用 DB には `dev-server/rules.cjs` の `devRules()` の出力を使います。ルートの `database.rules.json` は生成元です。ルートでの一括 deploy は行わず、専用プロジェクトとインスタンスを明示して生成結果だけを反映してください。
 - キャッシャーの支払修正・営業終了・JSON 出力は同一オリジンの `/api/cashier` が処理します。認証トークンの署名・失効と DB の役割を確認し、権限・営業状態・バックアップ・提出履歴を含めた更新前の ETag が一致する場合だけ保存します。他端末の更新を検出したら最新状態を確認してください。
 - API は Vercel OIDC から Google Cloud の Workload Identity 連携を通じて、dev 専用サービスアカウントの短期トークンを取得します。鍵ファイルや共通の環境変数は使いません。認証先は `dev-server/hosted-auth.cjs` で固定しています。
+- Firebase Admin が依存する `jwks-rsa` は ES モジュールの `jose` を `require()` するため、dev の `vercel.json` で関数の `NODE_OPTIONS` に `--experimental-require-module` を指定しています。ビルド後は未認証の API が 401 を返すことも確認します。
 - デプロイを切り替えるときは、Vercel のプロジェクト・チーム・Preview・dev ブランチ・コミットと公開 URL の一致を検証し、専用プロバイダ `pos-vercel/preview-dev` の条件を新しいデプロイ ID だけに更新します。未許可のデプロイでは API は処理を停止します。古いデプロイに発行済みの短期トークンは最大15分残ります。
 
 ## ローカルデモの起動
